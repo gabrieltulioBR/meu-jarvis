@@ -1,5 +1,5 @@
+"""Síntese PT-BR híbrida (RVC oficial do J.A.R.V.I.S. com fallback offline automático)."""
 from core.kokoro_tts import kokoro_instalado, gerar_kokoro_wav
-"""Síntese PT-BR. Apenas o texto vai ao Edge quando selecionado."""
 import asyncio
 import json
 import os
@@ -35,10 +35,10 @@ def limpar(texto):
     texto = re.sub(r"(?i)\bj\.?a\.?r\.?v\.?i\.?s\.?", "Járvis", texto)
     texto = re.sub(r"(\d)\.(\d)", r"\1,\2", texto)
     texto = re.sub(r"(\d{1,2}):(\d{2})\b", r"\1 horas e \2 minutos", texto)
-    for palavra, voz in {"CPU":"cê pê u", "RAM":"ram", "GB":"gigabytes",
-                         "VS Code":"vê ésse côude", "GitHub":"guít hâb",
-                         "WhatsApp":"uáts áp", "YouTube":"iutúbe",
-                         "ABNT":"a bê êne tê", "PDF":"pê dê éfe"}.items():
+    for palavra, voz in {"CPU": "cê pê u", "RAM": "ram", "GB": "gigabytes",
+                         "VS Code": "vê ésse côude", "GitHub": "guít hâb",
+                         "WhatsApp": "uáts áp", "YouTube": "iutúbe",
+                         "ABNT": "a bê êne tê", "PDF": "pê dê éfe"}.items():
         texto = re.sub(r"\b" + palavra + r"\b", voz, texto, flags=re.I)
     texto = texto.replace("%", " por cento").replace("_", " ")
     return " ".join(re.sub(r"[^\w\s.,!?;:\-]", " ", texto).split())
@@ -76,6 +76,14 @@ def piper_instalado():
     return PIPER.exists() and MODEL.exists() and MODEL.with_suffix(".onnx.json").exists()
 
 
+def rvc_disponivel():
+    return PYTHON.is_file() and (VOICES / "jarvis_weights.pt").is_file()
+
+
+def rvc_padrao_disponivel():
+    return rvc_disponivel() and (ROOT / ".piper").is_dir()
+
+
 class Conversor:
     """Reutiliza um único processo aquecido e o libera depois de um minuto parado."""
     def __init__(self):
@@ -103,9 +111,10 @@ class Conversor:
                     [str(PYTHON), "-u", str(ROOT / "core/rvc_worker.py")],
                     cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=FLAGS, text=True,
-                    encoding="utf-8", env={**os.environ, "PYTHONUTF8":"1"})
+                    encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1"})
             proc = self.proc
             resposta = queue.Queue()
+
             def ler():
                 try:
                     line = proc.stdout.readline()
@@ -114,6 +123,7 @@ class Conversor:
                     resposta.put(line.startswith("ok "))
                 except (ValueError, OSError):
                     resposta.put(False)
+
             proc.stdin.write(json.dumps(dict(src=str(origem), dst=str(saida))) + "\n")
             proc.stdin.flush()
             threading.Thread(target=ler, daemon=True).start()
@@ -132,16 +142,22 @@ class Conversor:
             return False
 
 
-async def _edge(texto, arquivo, cancel):
-    voz = edge_tts.Communicate(texto, "pt-BR-AntonioNeural", rate="-2%",
-                               connect_timeout=3, receive_timeout=5, max_retries=0)
+async def _edge(texto, arquivo, cancel, timeout=2.5):
+    voz = edge_tts.Communicate(
+        texto,
+        "pt-BR-AntonioNeural",
+        rate="-2%",
+        connect_timeout=min(2.0, timeout),
+        receive_timeout=timeout,
+        max_retries=0,
+    )
     task = asyncio.create_task(voz.save(str(arquivo)))
-    limite = time.monotonic() + 8
+    limite = time.monotonic() + float(timeout)
     try:
         while not task.done():
             if cancel.is_set() or time.monotonic() >= limite:
                 raise TimeoutError
-            await asyncio.wait([task], timeout=.08)
+            await asyncio.wait([task], timeout=0.06)
         await task
     finally:
         if not task.done():
@@ -154,14 +170,55 @@ def _run(*args, data=None):
                    capture_output=True, creationflags=FLAGS)
 
 
+def _gerar_sapi_offline(texto, destino_wav):
+    """Fallback 100% local via Windows SAPI5 (System.Speech) quando Edge, Piper e Kokoro não estão disponíveis."""
+    ps = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'pt*' } | Select-Object -First 1; "
+        "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
+        "$s.Rate = 0; "
+        "$s.SetOutputToWaveFile($env:JARVIS_SAPI_WAV); "
+        "$s.Speak($env:JARVIS_SAPI_TXT); "
+        "$s.Dispose()"
+    )
+    env = {**os.environ, "JARVIS_SAPI_WAV": str(destino_wav), "JARVIS_SAPI_TXT": texto}
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True, text=True, timeout=10, env=env, creationflags=FLAGS
+        )
+        p = Path(destino_wav)
+        return res.returncode == 0 and p.is_file() and p.stat().st_size > 1000
+    except Exception:
+        return False
+
+
+def _gerar_base_offline(texto, base_wav):
+    """Gera áudio base 100% offline na ordem: Piper local -> Kokoro -> Windows SAPI5."""
+    if piper_instalado():
+        try:
+            _run(PIPER, "-m", MODEL, "-f", base_wav, data=(texto + "\n").encode("utf-8"))
+            if base_wav.is_file() and base_wav.stat().st_size > 500:
+                return "piper"
+        except Exception:
+            pass
+    if gerar_kokoro_wav(texto, str(base_wav), "M"):
+        if base_wav.is_file() and base_wav.stat().st_size > 500:
+            return "kokoro"
+    if _gerar_sapi_offline(texto, base_wav):
+        return "sapi"
+    return None
+
+
 class Sintese:
     def __init__(self):
         self.rvc = Conversor()
         self.cache = OrderedDict()
         self._kokoro_aviso_exibido = False
 
-    def gerar_stream(self, texto, modo, cancel, aviso, limite=220):
-        """Sintetiza em fluxo contínuo: pré-carrega próximos trechos antes do atual terminar."""
+    def gerar_stream_com_texto(self, texto, modo, cancel, aviso, limite=220):
+        """Sintetiza em fluxo contínuo produzindo pares (frase, wav) para rastrear o que já foi falado."""
         frases = quebrar_frases(
             texto,
             limite=limite,
@@ -183,7 +240,7 @@ class Sintese:
                     if wav:
                         while not cancel.is_set():
                             try:
-                                fila.put(wav, timeout=0.05)
+                                fila.put((frase, wav), timeout=0.05)
                                 break
                             except queue.Full:
                                 continue
@@ -216,6 +273,11 @@ class Sintese:
         finally:
             worker.join(timeout=0.5)
 
+    def gerar_stream(self, texto, modo, cancel, aviso, limite=220):
+        """Compatibilidade: gera apenas os bytes WAV em fluxo contínuo."""
+        for _, wav in self.gerar_stream_com_texto(texto, modo, cancel, aviso, limite=limite):
+            yield wav
+
     def gerar(self, frase, modo, cancel, aviso):
         clipes = {HELLO: "saudacao", "Ok, senhor.": "ok", "Desligando.": "desligando",
                   PREVIEW: "rvc" if modo == "rvc" else "rapida"}
@@ -232,15 +294,16 @@ class Sintese:
             return self.cache[key]
         with tempfile.TemporaryDirectory(prefix="jarvis-") as temp:
             base = Path(temp) / "base.mp3"
+            base_wav = Path(temp) / "base.wav"
             saida = Path(temp) / "fala.wav"
             convertido = Path(temp) / "convertido.wav"
+
             if modo in ("kokoro_m", "kokoro_f"):
-                base = Path(temp) / "base.wav"
                 genero = "F" if modo == "kokoro_f" else "M"
-                if gerar_kokoro_wav(texto, str(base), genero):
+                if gerar_kokoro_wav(texto, str(base_wav), genero):
                     if cancel.is_set():
                         return None
-                    wav = base.read_bytes()
+                    wav = base_wav.read_bytes()
                     if not cancel.is_set() and modo == key[0]:
                         self.cache[key] = wav
                         while len(self.cache) > 12:
@@ -249,29 +312,40 @@ class Sintese:
                 if cancel.is_set():
                     return None
                 if not self._kokoro_aviso_exibido:
-                    aviso("Kokoro indisponível. Usando voz rápida.")
+                    aviso("Kokoro indisponível. Usando voz padrão.")
                     self._kokoro_aviso_exibido = True
-                modo = "rapida"
-                base = Path(temp) / "base.mp3"
+                modo = "rvc" if rvc_disponivel() else "rapida"
+
             if cancel.is_set():
                 return None
-            if modo in ("rapida", "rvc"):
-                try:
-                    asyncio.run(_edge(texto, base, cancel))
-                except Exception:
-                    if cancel.is_set():
-                        return None
-                    if not piper_instalado():
-                        aviso("Voz online indisponível. A resposta está no painel.")
-                        return None
-                    aviso("Edge indisponível. Usando Piper local.")
-                    modo = "piper"
-            if cancel.is_set():
-                return None
+
             if modo == "piper":
-                base = Path(temp) / "base.wav"
-                _run(PIPER, "-m", MODEL, "-f", base, data=(texto + "\n").encode("utf-8"))
-            args = [FFMPEG if FFMPEG.exists() else "ffmpeg", "-loglevel", "error", "-y", "-i", base]
+                origem_off = _gerar_base_offline(texto, base_wav)
+                if not origem_off:
+                    return None
+                base = base_wav
+            elif modo in ("rapida", "rvc"):
+                edge_ok = False
+                try:
+                    asyncio.run(_edge(texto, base, cancel, timeout=2.5 if modo == "rvc" else 4.5))
+                    edge_ok = base.is_file() and base.stat().st_size > 200
+                except Exception:
+                    edge_ok = False
+                if cancel.is_set():
+                    return None
+                if not edge_ok:
+                    # Fallback automático 100% offline (Piper -> Kokoro -> SAPI5) sem exibir erro de rede
+                    origem_off = _gerar_base_offline(texto, base_wav)
+                    if not origem_off:
+                        return None
+                    base = base_wav
+
+            if cancel.is_set():
+                return None
+
+            ffmpeg_bin = FFMPEG if FFMPEG.exists() else "ffmpeg"
+            args = [ffmpeg_bin, "-loglevel", "error", "-y", "-i", base]
+
             if modo == "rvc":
                 try:
                     ok = self.rvc.converter(base, convertido, cancel)
@@ -279,13 +353,14 @@ class Sintese:
                     ok = False
                 if cancel.is_set():
                     return None
-                if not ok:
-                    aviso("Conversão indisponível. Usando voz rápida.")
-                    modo = "rapida"
-            if modo == "rvc":
-                _run(*args, "-i", convertido, "-filter_complex", MIX, saida)
+                if ok and convertido.is_file() and convertido.stat().st_size > 500:
+                    _run(*args, "-i", convertido, "-filter_complex", MIX, saida)
+                else:
+                    # Mesmo se o conversor RVC falhar pontualmente, entrega a voz tratada sem quebrar a fala
+                    _run(*args, "-af", FILTER, saida)
             else:
                 _run(*args, "-af", FILTER, saida)
+
             wav = saida.read_bytes()
             if not cancel.is_set() and modo == key[0]:
                 self.cache[key] = wav

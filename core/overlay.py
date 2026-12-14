@@ -1,4 +1,5 @@
-"""Overlay visual click-through 32-bit ARGB (UpdateLayeredWindow) do J.A.R.V.I.S."""
+"""Overlay visual 32-bit ARGB (bordas líquidas) + troca do cursor real do Windows."""
+import atexit
 import ctypes
 from ctypes import wintypes
 import math
@@ -8,7 +9,7 @@ import time
 from contextlib import contextmanager
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter
 
 GWL_EXSTYLE = -20
 WS_POPUP = 0x80000000
@@ -36,11 +37,13 @@ SM_CYSCREEN = 1
 PM_REMOVE = 0x0001
 WM_QUIT = 0x0012
 
+OCR_NORMAL = 32512
+OCR_HAND = 32649
+SPI_SETCURSORS = 0x0057
+
 COR_CIANO = (34, 211, 238)    # #22d3ee
 COR_AZUL = (99, 140, 255)     # #638cff
 COR_ROXO = (168, 85, 247)     # #a855f7
-COR_TEXTO = (244, 248, 255, 255)
-COR_FUNDO_TAG = (13, 19, 34, 224)
 
 _WNDPROC = ctypes.WINFUNCTYPE(
     ctypes.c_ssize_t,
@@ -86,6 +89,16 @@ class _BITMAPINFOHEADER(ctypes.Structure):
 
 class _BITMAPINFO(ctypes.Structure):
     _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+
+class _ICONINFO(ctypes.Structure):
+    _fields_ = [
+        ("fIcon", wintypes.BOOL),
+        ("xHotspot", wintypes.DWORD),
+        ("yHotspot", wintypes.DWORD),
+        ("hbmMask", wintypes.HBITMAP),
+        ("hbmColor", wintypes.HBITMAP),
+    ]
 
 
 class _WNDCLASSEXW(ctypes.Structure):
@@ -140,6 +153,12 @@ def _configurar_win32():
     user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
     user32.GetSystemMetrics.argtypes = [ctypes.c_int]
     user32.GetSystemMetrics.restype = ctypes.c_int
+    user32.CreateIconIndirect.argtypes = [ctypes.POINTER(_ICONINFO)]
+    user32.CreateIconIndirect.restype = wintypes.HICON
+    user32.SetSystemCursor.argtypes = [wintypes.HICON, wintypes.DWORD]
+    user32.SetSystemCursor.restype = wintypes.BOOL
+    user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.LPVOID, wintypes.UINT]
+    user32.SystemParametersInfoW.restype = wintypes.BOOL
 
     gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
     gdi32.CreateCompatibleDC.restype = wintypes.HDC
@@ -150,6 +169,8 @@ def _configurar_win32():
         ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
     ]
     gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+    gdi32.CreateBitmap.argtypes = [ctypes.c_int, ctypes.c_int, wintypes.UINT, wintypes.UINT, wintypes.LPVOID]
+    gdi32.CreateBitmap.restype = wintypes.HBITMAP
     gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
     gdi32.SelectObject.restype = wintypes.HGDIOBJ
     gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
@@ -195,34 +216,115 @@ def imagem_rgba_para_bgra_premult(img):
     return bgra.tobytes()
 
 
-_FONTE_CACHE = None
+def desenhar_cursor_jarvis_rgba(tamanho=32):
+    """Desenha cursor ponteiro/retícula brilhante ciano-azul-roxo em memória (RGBA)."""
+    s = max(24, int(tamanho))
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    glow = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    dg = ImageDraw.Draw(glow)
+
+    ponta = (2, 2)
+    seta = [
+        ponta,
+        (2, int(s * 0.78)),
+        (int(s * 0.27), int(s * 0.60)),
+        (int(s * 0.44), int(s * 0.88)),
+        (int(s * 0.56), int(s * 0.82)),
+        (int(s * 0.39), int(s * 0.54)),
+        (int(s * 0.68), int(s * 0.52)),
+    ]
+    # Halo luminoso roxo/ciano ao redor do ponteiro
+    dg.polygon(seta, fill=(*COR_ROXO, 150), outline=(*COR_CIANO, 220))
+    dg.ellipse((0, 0, 12, 12), outline=(*COR_CIANO, 200), width=2)
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=2.0))
+
+    draw = ImageDraw.Draw(img)
+    draw.polygon(seta, fill=(*COR_AZUL, 245), outline=(*COR_CIANO, 255))
+    # Retícula central brilhante próxima à ponta
+    draw.ellipse((1, 1, 7, 7), fill=(244, 248, 255, 255), outline=(*COR_CIANO, 255))
+    return Image.alpha_composite(glow, img)
 
 
-def _obter_fonte(tamanho=12):
-    global _FONTE_CACHE
-    if _FONTE_CACHE is not None:
-        return _FONTE_CACHE
-    for caminho in (
-        r"C:\Windows\Fonts\segoeuib.ttf",
-        r"C:\Windows\Fonts\arialbd.ttf",
-    ):
-        if os.path.isfile(caminho):
-            try:
-                _FONTE_CACHE = ImageFont.truetype(caminho, tamanho)
-                return _FONTE_CACHE
-            except Exception:
-                pass
-    _FONTE_CACHE = ImageFont.load_default()
-    return _FONTE_CACHE
+def criar_hcursor_rgba(img, hotspot_x=2, hotspot_y=2):
+    """Cria um HCURSOR real do Windows em memória usando CreateIconIndirect."""
+    user32, gdi32, _ = _configurar_win32()
+    rgba = img.convert("RGBA")
+    w, h = rgba.size
+
+    hdc_screen = user32.GetDC(0)
+    hbm_color = None
+    hbm_mask = None
+    try:
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = w
+        bmi.bmiHeader.biHeight = -h  # Top-down
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = 0
+
+        bits_ptr = ctypes.c_void_p()
+        hbm_color = gdi32.CreateDIBSection(
+            hdc_screen, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits_ptr), None, 0
+        )
+        if not hbm_color or not bits_ptr.value:
+            return None
+        bgra = imagem_rgba_para_bgra_premult(rgba)
+        ctypes.memmove(bits_ptr.value, bgra, len(bgra))
+
+        mask_stride = ((w + 15) // 16) * 2
+        mask_buf = (ctypes.c_ubyte * (mask_stride * h))()
+        hbm_mask = gdi32.CreateBitmap(w, h, 1, 1, mask_buf)
+        if not hbm_mask:
+            return None
+
+        info = _ICONINFO()
+        info.fIcon = False
+        info.xHotspot = int(hotspot_x)
+        info.yHotspot = int(hotspot_y)
+        info.hbmMask = hbm_mask
+        info.hbmColor = hbm_color
+        return user32.CreateIconIndirect(ctypes.byref(info))
+    finally:
+        if hbm_color:
+            gdi32.DeleteObject(hbm_color)
+        if hbm_mask:
+            gdi32.DeleteObject(hbm_mask)
+        if hdc_screen:
+            user32.ReleaseDC(0, hdc_screen)
 
 
-def renderizar_quadro_argb(w, h, t, cur_x, cur_y, rotulo="JARVIS"):
-    """Renderiza moldura líquida anti-aliased nas 4 bordas + halo azul e pílula JARVIS no cursor."""
+def aplicar_cursor_jarvis():
+    """Substitui os cursores reais do Windows (OCR_NORMAL e OCR_HAND) pelo ponteiro do J.A.R.V.I.S."""
+    try:
+        user32, _, _ = _configurar_win32()
+        img = desenhar_cursor_jarvis_rgba(32)
+        ok_any = False
+        for ocr_id in (OCR_NORMAL, OCR_HAND):
+            hcur = criar_hcursor_rgba(img, hotspot_x=2, hotspot_y=2)
+            if hcur:
+                if user32.SetSystemCursor(hcur, ocr_id):
+                    ok_any = True
+        return ok_any
+    except Exception:
+        return False
+
+
+def restaurar_cursor_windows():
+    """Restaura imediatamente os cursores padrão do Windows via SystemParametersInfoW(SPI_SETCURSORS)."""
+    try:
+        user32, _, _ = _configurar_win32()
+        return bool(user32.SystemParametersInfoW(SPI_SETCURSORS, 0, None, 0))
+    except Exception:
+        return False
+
+
+def renderizar_quadro_argb(w, h, t, cur_x=0, cur_y=0, rotulo="JARVIS"):
+    """Renderiza somente as ondas líquidas suaves e anti-aliased nas 4 bordas da tela (paleta Jarvis)."""
     escala = 4
     sw = max(64, w // escala)
     sh = max(64, h // escala)
 
-    # 1) Brilho líquido suave nas 4 bordas em 1/4 de resolução + GaussianBlur
     glow_small = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
     dg = ImageDraw.Draw(glow_small)
     camadas = (
@@ -257,70 +359,17 @@ def renderizar_quadro_argb(w, h, t, cur_x, cur_y, rotulo="JARVIS"):
         dg.line(pts_right, fill=cor, width=esp, joint="curve")
 
     glow_small = glow_small.filter(ImageFilter.GaussianBlur(radius=4.5))
-    frame = glow_small.resize((w, h), Image.Resampling.BILINEAR)
-
-    # 2) Halo azul suave ao redor da posição real do cursor do Windows
-    pulso = 2.0 * math.sin(t * 4.0)
-    cx = int(max(0, min(w - 1, cur_x)))
-    cy = int(max(0, min(h - 1, cur_y)))
-    raio_box = 42
-    patch_sz = raio_box * 2
-    halo = Image.new("RGBA", (patch_sz, patch_sz), (0, 0, 0, 0))
-    dh = ImageDraw.Draw(halo)
-    r_ext = 20 + pulso
-    r_mid = 13 + pulso * 0.5
-    dh.ellipse(
-        (raio_box - r_ext, raio_box - r_ext, raio_box + r_ext, raio_box + r_ext),
-        outline=(*COR_ROXO, 180),
-        width=4,
-    )
-    dh.ellipse(
-        (raio_box - r_mid, raio_box - r_mid, raio_box + r_mid, raio_box + r_mid),
-        outline=(*COR_CIANO, 230),
-        width=3,
-    )
-    halo_blur = halo.filter(ImageFilter.GaussianBlur(radius=3.5))
-    halo_comp = Image.alpha_composite(halo_blur, halo)
-    frame.alpha_composite(halo_comp, dest=(max(0, cx - raio_box), max(0, cy - raio_box)))
-
-    # 3) Pílula anti-aliased "JARVIS" próxima ao cursor real
-    draw = ImageDraw.Draw(frame)
-    draw.ellipse((cx - 10, cy - 10, cx + 10, cy + 10), outline=(*COR_CIANO, 230), width=2)
-    draw.ellipse((cx - 4, cy - 4, cx + 4, cy + 4), fill=(*COR_AZUL, 240))
-
-    texto_tag = str(rotulo or "JARVIS").strip()[:28]
-    fonte = _obter_fonte(12)
-    bbox_txt = draw.textbbox((0, 0), texto_tag, font=fonte)
-    tw = max(44, bbox_txt[2] - bbox_txt[0])
-    th = max(14, bbox_txt[3] - bbox_txt[1])
-    tag_w = tw + 22
-    tag_h = th + 12
-    tx = min(max(14, cx + 18), max(14, w - tag_w - 14))
-    ty = min(max(14, cy + 18), max(14, h - tag_h - 14))
-
-    draw.rounded_rectangle(
-        (tx, ty, tx + tag_w, ty + tag_h),
-        radius=tag_h // 2,
-        fill=COR_FUNDO_TAG,
-        outline=(*COR_CIANO, 220),
-        width=2,
-    )
-    draw.text(
-        (tx + (tag_w - tw) / 2, ty + (tag_h - th) / 2 - 1),
-        texto_tag,
-        fill=COR_TEXTO,
-        font=fonte,
-    )
-    return frame
+    return glow_small.resize((w, h), Image.Resampling.BILINEAR)
 
 
 class JarvisOverlay:
-    """Gerencia o overlay Win32 32-bit ARGB (UpdateLayeredWindow) com desligamento automático."""
+    """Bordas líquidas 32-bit ARGB + troca do cursor real do Windows com restauração garantida."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._refcount = 0
         self._ativo = False
+        self._cursor_trocado = False
         self._rotulo = "JARVIS"
         self._alvo = None
         self._thread = None
@@ -333,6 +382,7 @@ class JarvisOverlay:
             return self._ativo
 
     def ativar(self, rotulo="JARVIS", alvo=None):
+        precisa_trocar_cursor = False
         with self._lock:
             self._refcount += 1
             self._rotulo = str(rotulo or "JARVIS")
@@ -341,6 +391,9 @@ class JarvisOverlay:
             self._ativo = True
             if os.getenv("JARVIS_NO_OVERLAY") == "1":
                 return
+            if not self._cursor_trocado:
+                self._cursor_trocado = True
+                precisa_trocar_cursor = True
             if self._thread is None or not self._thread.is_alive():
                 self._parar_evt.clear()
                 self._pronto_evt.clear()
@@ -348,6 +401,8 @@ class JarvisOverlay:
                     target=self._executar_win32, name="JarvisOverlayARGB", daemon=True
                 )
                 self._thread.start()
+        if precisa_trocar_cursor:
+            aplicar_cursor_jarvis()
         self._pronto_evt.wait(timeout=0.4)
 
     def atualizar_alvo(self, x, y, rotulo=None):
@@ -358,6 +413,7 @@ class JarvisOverlay:
 
     def desativar(self):
         worker = None
+        precisa_restaurar = False
         with self._lock:
             if self._refcount > 0:
                 self._refcount -= 1
@@ -368,8 +424,15 @@ class JarvisOverlay:
             self._parar_evt.set()
             worker = self._thread
             self._thread = None
-        if worker and worker.is_alive() and worker is not threading.current_thread():
-            worker.join(timeout=0.8)
+            if self._cursor_trocado:
+                self._cursor_trocado = False
+                precisa_restaurar = True
+        try:
+            if worker and worker.is_alive() and worker is not threading.current_thread():
+                worker.join(timeout=0.8)
+        finally:
+            if precisa_restaurar:
+                restaurar_cursor_windows()
 
     def _executar_win32(self):
         hwnd = None
@@ -420,10 +483,10 @@ class JarvisOverlay:
             bmi = _BITMAPINFO()
             bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
             bmi.bmiHeader.biWidth = w
-            bmi.bmiHeader.biHeight = -h  # Top-down DIB
+            bmi.bmiHeader.biHeight = -h
             bmi.bmiHeader.biPlanes = 1
             bmi.bmiHeader.biBitCount = 32
-            bmi.bmiHeader.biCompression = 0  # BI_RGB
+            bmi.bmiHeader.biCompression = 0
 
             bits_ptr = ctypes.c_void_p()
             hbitmap = gdi32.CreateDIBSection(
@@ -452,14 +515,8 @@ class JarvisOverlay:
                     user32.TranslateMessage(ctypes.byref(msg))
                     user32.DispatchMessageW(ctypes.byref(msg))
 
-                with self._lock:
-                    rotulo = self._rotulo
-
-                # Acompanha a posição REAL do cursor do Windows
-                cur_x, cur_y = obter_posicao_cursor()
                 t = time.monotonic() - inicio
-
-                img = renderizar_quadro_argb(w, h, t, cur_x, cur_y, rotulo=rotulo)
+                img = renderizar_quadro_argb(w, h, t)
                 bgra = imagem_rgba_para_bgra_premult(img)
                 ctypes.memmove(bits_ptr.value, bgra, buf_size)
                 user32.UpdateLayeredWindow(
@@ -494,11 +551,12 @@ class JarvisOverlay:
 
 
 overlay = JarvisOverlay()
+atexit.register(lambda: restaurar_cursor_windows() if overlay._cursor_trocado else None)
 
 
 @contextmanager
 def controle_visual(rotulo="JARVIS", alvo=None):
-    """Exibe o overlay 32-bit ARGB enquanto a ação de controle roda e oculta ao concluir."""
+    """Exibe bordas líquidas ARGB + cursor real do J.A.R.V.I.S. e restaura tudo no finally."""
     overlay.ativar(rotulo=rotulo, alvo=alvo)
     try:
         yield overlay

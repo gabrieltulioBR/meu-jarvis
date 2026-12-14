@@ -222,8 +222,40 @@ def _coletar_elementos_uia(raiz, max_elementos=60, profundidade_max=8, tipos_fil
     return elementos
 
 
+_OCR_ENGINE = None
+
+
+def extrair_texto_ocr(img, offset_x=0, offset_y=0):
+    """Extrai textos e coordenadas via RapidOCR quando disponível no ambiente (opcional em Py 3.15)."""
+    global _OCR_ENGINE
+    try:
+        if _OCR_ENGINE is None:
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+            except ImportError:
+                from rapidocr import RapidOCR
+            _OCR_ENGINE = RapidOCR()
+        import numpy as np
+
+        res = _OCR_ENGINE(np.asarray(img.convert("RGB")))
+        itens = res[0] if isinstance(res, tuple) else getattr(res, "txts", None) or []
+        achados = []
+        if isinstance(res, tuple) and res[0]:
+            for box, txt, conf in res[0][:40]:
+                if not txt or float(conf or 0) < 0.45:
+                    continue
+                xs = [p[0] for p in box]
+                ys = [p[1] for p in box]
+                cx = int(offset_x + sum(xs) / len(xs))
+                cy = int(offset_y + sum(ys) / len(ys))
+                achados.append({"tipo": "OCRText", "nome": str(txt).strip()[:120], "automation_id": "", "x": cx, "y": cy})
+        return achados
+    except Exception:
+        return []
+
+
 def inspecionar_janela_ativa(incluir_screenshot=True, max_elementos=60, profundidade_max=8):
-    """Lê a janela em foco via Windows UI Automation e captura screenshot opcional em base64."""
+    """Lê a janela em foco via Windows UI Automation + OCR opcional + screenshot em base64."""
     import uiautomation as auto
 
     titulo = ""
@@ -258,6 +290,22 @@ def inspecionar_janela_ativa(incluir_screenshot=True, max_elementos=60, profundi
         except Exception:
             pass
 
+    img_capturada = None
+    precisa_imagem = incluir_screenshot or len(elementos) < 4
+    if precisa_imagem:
+        try:
+            img_capturada = _capturar_imagem(regiao=retangulo)
+        except Exception:
+            img_capturada = None
+
+    # Se UIA expôs poucos controles (ex: apps Electron/Web), tenta OCR local se disponível
+    if len(elementos) < 4 and img_capturada is not None:
+        off_x = retangulo[0] if retangulo and len(retangulo) == 4 else 0
+        off_y = retangulo[1] if retangulo and len(retangulo) == 4 else 0
+        ocr_itens = extrair_texto_ocr(img_capturada, offset_x=off_x, offset_y=off_y)
+        if ocr_itens:
+            elementos.extend(ocr_itens[: max(0, max_elementos - len(elementos))])
+
     dados = {
         "janela": titulo,
         "classe": classe,
@@ -267,9 +315,18 @@ def inspecionar_janela_ativa(incluir_screenshot=True, max_elementos=60, profundi
     }
     if uia_aviso:
         dados["uia_aviso"] = uia_aviso
-    if incluir_screenshot:
+    if incluir_screenshot or len(elementos) < 4:
         try:
-            dados["screenshot_b64"] = capturar_screenshot_b64(regiao=retangulo)
+            if img_capturada is not None:
+                img = img_capturada
+                if img.width > 1024:
+                    escala = 1024 / float(img.width)
+                    img = img.resize((1024, max(1, int(img.height * escala))), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=72, optimize=True)
+                dados["screenshot_b64"] = base64.b64encode(buf.getvalue()).decode("ascii")
+            else:
+                dados["screenshot_b64"] = capturar_screenshot_b64(regiao=retangulo)
         except Exception as exc:
             dados["screenshot_erro"] = str(exc)
     return dados

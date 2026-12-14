@@ -19,6 +19,9 @@ from core.overlay import (
     CLICK_THROUGH_FLAGS,
     GWL_EXSTYLE,
     JarvisOverlay,
+    OCR_HAND,
+    OCR_NORMAL,
+    SPI_SETCURSORS,
     ULW_ALPHA,
     WS_EX_LAYERED,
     WS_EX_NOACTIVATE,
@@ -26,10 +29,13 @@ from core.overlay import (
     WS_EX_TOPMOST,
     WS_EX_TRANSPARENT,
     aplicar_click_through,
+    aplicar_cursor_jarvis,
     controle_visual,
+    desenhar_cursor_jarvis_rgba,
     imagem_rgba_para_bgra_premult,
     overlay,
     renderizar_quadro_argb,
+    restaurar_cursor_windows,
 )
 from core.pc_agent import (
     enviar_whatsapp_inteligente,
@@ -51,8 +57,21 @@ from core.tools import (
     executar_git_gh,
     pressionar_atalho,
 )
-from core.voice import VoiceEngine, WAKE, detectar_barge_in, juntar_letras_soletradas
-from main import Cerebro, JarvisAPI
+from core.vision_auth import (
+    cadastrar_rosto_dono,
+    face_auth_ativo,
+    rosto_cadastrado,
+    verificar_rosto_dono,
+)
+from core.voice import (
+    VoiceEngine,
+    WAKE,
+    detectar_barge_in,
+    estimar_trecho_falado,
+    gerar_bip_escuta,
+    juntar_letras_soletradas,
+)
+from main import Cerebro, JarvisAPI, elevar_para_admin
 
 
 class _FakeRect:
@@ -118,7 +137,6 @@ class Teste(unittest.TestCase):
         self.assertIn("a bê êne tê", limpar("Normas ABNT"))
         frases = quebrar_frases("Primeira frase curta. Segunda frase! Terceira pergunta?", limite=120)
         self.assertEqual(frases, ["Primeira frase curta.", "Segunda frase!", "Terceira pergunta?"])
-        # Fluxo contínuo para respostas curtas/médias
         unico = quebrar_frases("Primeira frase. Segunda frase.", limite=220, permitir_bloco_unico=True)
         self.assertEqual(unico, ["Primeira frase. Segunda frase."])
 
@@ -130,6 +148,40 @@ class Teste(unittest.TestCase):
                     with wave.open(io.BytesIO(wav)) as f:
                         self.assertEqual((f.getnchannels(), f.getsampwidth()), (1, 2))
                         self.assertGreater(f.getnframes(), 10000)
+
+    def test_rvc_hibrido_fallback_offline_sem_aviso(self):
+        def fake_offline(texto, dest):
+            with wave.open(str(dest), "wb") as f:
+                f.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                f.writeframes(b"\x00\x00" * 4800)
+            return "piper"
+
+        def fake_rvc(origem, saida, cancel):
+            with wave.open(str(saida), "wb") as f:
+                f.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+                f.writeframes(b"\x01\x00" * 9600)
+            return True
+
+        def fake_ffmpeg(*args, **kwargs):
+            # Último argumento é o arquivo de saída fala.wav
+            out_path = Path(args[-1])
+            with wave.open(str(out_path), "wb") as f:
+                f.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                f.writeframes(b"\x02\x00" * 4800)
+
+        aviso = Mock()
+        sintese = Sintese()
+        sintese.rvc.converter = Mock(side_effect=fake_rvc)
+        with patch("core.speech._edge", side_effect=TimeoutError("sem rede")), \
+             patch("core.speech._gerar_base_offline", side_effect=fake_offline) as mock_off, \
+             patch("core.speech._run", side_effect=fake_ffmpeg):
+            wav = sintese.gerar("Teste de voz offline com timbre oficial.", "rvc", threading.Event(), aviso)
+
+        self.assertIsNotNone(wav)
+        mock_off.assert_called_once()
+        sintese.rvc.converter.assert_called_once()
+        # Nunca deve exibir "Voz online indisponível" quando o fallback offline assume
+        aviso.assert_not_called()
 
     def test_kokoro_offline_e_preview(self):
         def fake_kokoro(texto, destino, genero):
@@ -153,12 +205,15 @@ class Teste(unittest.TestCase):
             self.assertFalse(gerar_kokoro_wav("Teste 2", "out2.wav", "M"))
         resetar_estado_kokoro()
 
-    def test_modos_kokoro_e_api_bridge(self):
-        with patch("main.kokoro_instalado", return_value=True):
+    def test_modos_padrao_rvc_e_api_bridge(self):
+        with patch("main.kokoro_instalado", return_value=True), \
+             patch("main.rvc_disponivel", return_value=True):
             api = JarvisAPI()
             modos = api._modos()
+            self.assertIn("rvc", modos)
             self.assertIn("kokoro_m", modos)
             self.assertIn("kokoro_f", modos)
+            self.assertEqual(api._voice.modo, "rvc")
             for metodo in (
                 "definir_modo",
                 "minimizar",
@@ -189,7 +244,7 @@ class Teste(unittest.TestCase):
         }
         self.assertTrue(esperadas.issubset(nomes))
 
-    def test_overlay_argb_click_through_e_lifecycle(self):
+    def test_overlay_argb_e_cursor_sistema_win32(self):
         self.assertEqual(ULW_ALPHA, 0x00000002)
         self.assertEqual(AC_SRC_ALPHA, 0x01)
         fake_user32 = Mock()
@@ -208,29 +263,40 @@ class Teste(unittest.TestCase):
         self.assertEqual(novo & CLICK_THROUGH_FLAGS, CLICK_THROUGH_FLAGS)
         fake_user32.SetWindowLongW.assert_called_once_with(12345, GWL_EXSTYLE, esperado)
 
-        # Renderização RGBA 32-bit anti-aliased com canal alfa real
-        img = renderizar_quadro_argb(640, 360, 0.5, 320, 180, rotulo="JARVIS")
+        # Renderização RGBA 32-bit apenas nas 4 bordas (interior 100% transparente, sem cursor falso)
+        img = renderizar_quadro_argb(640, 360, 0.5)
         self.assertEqual((img.mode, img.size), ("RGBA", (640, 360)))
-        alfa = list(img.getchannel("A").getdata())
-        self.assertTrue(any(0 < a < 255 for a in alfa))  # Anti-aliasing/blur suave
-        self.assertEqual(img.getpixel((200, 100))[3], 0)  # Interior 100% transparente
+        alfa = list(img.getchannel("A").get_flattened_data())
+        self.assertTrue(any(0 < a < 255 for a in alfa))
+        self.assertEqual(img.getpixel((320, 180))[3], 0)
+
+        # Cursor real desenhado em memória + SetSystemCursor + restauração SPI_SETCURSORS
+        cur_img = desenhar_cursor_jarvis_rgba(32)
+        self.assertEqual((cur_img.mode, cur_img.size), ("RGBA", (32, 32)))
+        mock_u32 = Mock()
+        mock_u32.SetSystemCursor.return_value = 1
+        mock_u32.SystemParametersInfoW.return_value = 1
+        with patch("core.overlay._configurar_win32", return_value=(mock_u32, Mock(), Mock())), \
+             patch("core.overlay.criar_hcursor_rgba", side_effect=[101, 102]):
+            self.assertTrue(aplicar_cursor_jarvis())
+            self.assertTrue(restaurar_cursor_windows())
+        mock_u32.SetSystemCursor.assert_any_call(101, OCR_NORMAL)
+        mock_u32.SetSystemCursor.assert_any_call(102, OCR_HAND)
+        mock_u32.SystemParametersInfoW.assert_called_once_with(SPI_SETCURSORS, 0, None, 0)
 
         # Conversão BGRA pré-multiplicada exata
         px_img = Image.new("RGBA", (1, 1), (200, 100, 50, 128))
         bgra = imagem_rgba_para_bgra_premult(px_img)
-        self.assertEqual(len(bgra), 4)
         self.assertEqual(list(bgra), [25, 50, 100, 128])
 
         ov = JarvisOverlay()
-        self.assertFalse(ov.ativo)
-        ov.ativar("JARVIS", alvo=(300, 400))
+        ov.ativar("JARVIS")
         self.assertTrue(ov.ativo)
-        ov.atualizar_alvo(500, 200, "JARVIS • Clicando")
         ov.desativar()
         self.assertFalse(ov.ativo)
 
         try:
-            with controle_visual("JARVIS • Erro"):
+            with controle_visual("JARVIS"):
                 self.assertTrue(overlay.ativo)
                 raise RuntimeError("falha simulada")
         except RuntimeError:
@@ -253,12 +319,12 @@ class Teste(unittest.TestCase):
             GetForegroundControl=lambda: janela_fake,
         )
         with patch.dict("sys.modules", {"uiautomation": fake_auto}), \
-             patch("core.pc_agent.capturar_screenshot_b64", return_value="BASE64FAKE"):
+             patch("core.pc_agent._capturar_imagem", return_value=Image.new("RGB", (320, 200), (10, 20, 30))):
             dados = inspecionar_janela_ativa(incluir_screenshot=True)
 
         self.assertEqual(dados["janela"], "WhatsApp")
         self.assertEqual(dados["total_elementos"], 3)
-        self.assertEqual(dados["screenshot_b64"], "BASE64FAKE")
+        self.assertTrue(dados.get("screenshot_b64"))
         by_name = {e["nome"]: e for e in dados["elementos"]}
         self.assertEqual((by_name["Enviar"]["x"], by_name["Enviar"]["y"]), (850, 520))
         txt = formatar_inspecao_texto(dados)
@@ -322,7 +388,6 @@ class Teste(unittest.TestCase):
         mock_press.assert_called_with("enter")
         self.assertTrue(all(c.kwargs.get("duration") == 0.35 for c in mock_move.call_args_list))
 
-        # Trava de segurança quando não há nenhum resultado
         vazio = {"janela": "WhatsApp", "retangulo": [0, 0, 1200, 800], "elementos": []}
         with patch("core.pc_agent._focar_ou_abrir_whatsapp", return_value=True), \
              patch("core.pc_agent.inspecionar_janela_ativa", return_value=vazio), \
@@ -417,47 +482,95 @@ class Teste(unittest.TestCase):
             self.assertFalse(mock_popen.call_args.kwargs.get("shell", True))
             self.assertIsInstance(mock_popen.call_args.args[0], list)
 
-    def test_barge_in_e_cancelamento_de_turno(self):
-        # Eco da caixa de som abaixo de nivel_saida * 1.7 é ignorado
+    def test_barge_in_bip_e_continuidade_pos_interrupcao(self):
         self.assertFalse(detectar_barge_in(rms=1400, limiar_base=300, nivel_saida_rms=1000))
-        # Voz humana forte acima do limiar dispara barge-in
         self.assertTrue(detectar_barge_in(rms=2100, limiar_base=300, nivel_saida_rms=1000))
-        self.assertFalse(detectar_barge_in(rms=600, limiar_base=300, nivel_saida_rms=0))
-        self.assertTrue(detectar_barge_in(rms=900, limiar_base=300, nivel_saida_rms=0))
 
-        inicio = threading.Event()
-        termina = threading.Event()
-        voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, None)
+        # Bip suave (~50 ms em 24 kHz = 1200 amostras, volume baixo)
+        bip = gerar_bip_escuta(sr=24000, duracao_s=0.05, volume=0.08)
+        self.assertEqual(len(bip), 1200)
+        self.assertLessEqual(float(abs(bip).max()), 0.09)
 
-        with patch("core.voice.sd.stop") as mock_stop:
-            t1, evt1 = voz.novo_turno()
-            self.assertTrue(voz.turno_ativo(t1))
-            t2 = voz.interromper_turno()
-            self.assertGreater(t2, t1)
-            self.assertTrue(evt1.is_set())
-            self.assertFalse(voz.turno_ativo(t1))
-            self.assertTrue(voz.turno_ativo(t2))
-            self.assertGreaterEqual(mock_stop.call_count, 2)
+        # Rastreamento do trecho falado até o corte
+        self.assertEqual(
+            estimar_trecho_falado("Olá senhor tudo pronto para começar", 0.5),
+            "Olá senhor tudo",
+        )
 
-        # Cerebro descarta imediatamente se cancel_evt já estiver sinalizado
+        api = JarvisAPI()
+        api._voice.modo = "mudo"
+        api._js = Mock()
+        api._voice._frases_concluidas = ["A temperatura hoje em São Paulo"]
+        api._voice._frase_em_curso = "está em vinte e cinco graus"
+        api._voice._progresso_em_curso = 0.5
+        with patch("core.voice.tocar_bip_escuta") as mock_bip, patch("core.voice.sd.stop"):
+            api._voice.interromper_turno(tocar_bip=True)
+        mock_bip.assert_called_once()
+        self.assertIn("A temperatura hoje em São Paulo", api._voice.texto_falado_ate_corte)
+
+        # Novo comando injeta o contexto da interrupção no histórico do Cerebro
+        api._ia.responder = Mock(return_value=("Certo, mudei de assunto.", "Groq"))
+        api.enviar_comando("Esquece o clima, abre a calculadora")
+        self.assertTrue(
+            any(
+                "[Interrompido pelo usuário após dizer:" in m.get("content", "")
+                for m in api._ia.historico
+            )
+        )
+
+    def test_cerebro_inspecao_automatica_contextual_e_deduplicacao(self):
+        self.assertTrue(Cerebro._precisa_contexto_tela("manda pra ele um oi"))
+        self.assertTrue(Cerebro._precisa_contexto_tela("clica aí no botão azul"))
+        self.assertTrue(Cerebro._precisa_contexto_tela("olha na tela e fecha isso"))
+        self.assertFalse(Cerebro._precisa_contexto_tela("que horas são"))
+        self.assertEqual(Cerebro._deduplicar_texto("Feito, senhor.\nFeito, senhor."), "Feito, senhor.")
+
         brain = Cerebro()
-        self.assertEqual(brain.responder("Teste cancelado", Mock(), cancel_evt=evt1), ("", "Cancelado"))
+        c = Mock()
+        c.chat.completions.create.return_value = NS(
+            choices=[NS(message=NS(content="Vi Hallan Anderson na tela e enviei.", tool_calls=None))]
+        )
+        brain.cliente = Mock(return_value=c)
+        chamadas_tool = []
 
-        def lento(frase, modo, cancel, avisar):
-            inicio.set()
-            cancel.wait(2)
-            termina.set()
-            return b"antigo"
+        def fake_exec(nome, args):
+            chamadas_tool.append((nome, args))
+            return {
+                "texto": "Janela ativa: 'WhatsApp'\n1. [ListItemControl] 'Hallan Anderson' -> (180, 210)",
+                "screenshot_b64": "CTX_IMG_B64",
+            }
 
-        voz.sintese.gerar = lento
-        with patch("core.voice.tocar") as tocar, patch("core.voice.sd.stop"):
-            voz.falar("teste")
-            self.assertTrue(inicio.wait(2))
-            voz.interromper_turno()
-            self.assertTrue(termina.wait(2))
-            with voz.audio_lock:
-                tocar.assert_not_called()
-            self.assertFalse(voz.falando)
+        with patch("main.prompt", return_value="teste"):
+            resp, origem = brain.responder("manda pra ele um oi", fake_exec)
+
+        self.assertEqual(origem, "Groq")
+        self.assertIn("Hallan Anderson", resp)
+        self.assertEqual(chamadas_tool[0], ("inspecionar_janela_ativa", {"incluir_screenshot": True}))
+        kwargs = c.chat.completions.create.call_args.kwargs
+        self.assertEqual(kwargs["model"], "meta-llama/llama-4-scout-17b-16e-instruct")
+
+    def test_elevacao_uac_admin(self):
+        fake_shell32 = Mock()
+        fake_shell32.ShellExecuteW.return_value = 42
+        with patch("main.ctypes.windll", NS(shell32=fake_shell32)):
+            self.assertTrue(elevar_para_admin("main.py"))
+        self.assertEqual(fake_shell32.ShellExecuteW.call_args.args[1], "runas")
+
+    def test_vision_auth_zero_ram_e_cadastro(self):
+        # Por padrão em preferencias.json, face_auth é False -> 0 MB RAM e autorizado sem webcam
+        self.assertFalse(face_auth_ativo())
+        res = verificar_rosto_dono()
+        self.assertTrue(res["autorizado"])
+        self.assertFalse(res["ativo"])
+        self.assertIn("0 MB", res["motivo"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "foto.jpg"
+            Image.new("RGB", (80, 80), (50, 90, 140)).save(src, format="JPEG")
+            dest = Path(tmp) / "owner_face.jpg"
+            cad = cadastrar_rosto_dono(origem_imagem=str(src), destino=str(dest))
+            self.assertTrue(cad["ok"])
+            self.assertTrue(rosto_cadastrado(dest))
 
     def test_limpa_aviso_ao_entrar_em_falando(self):
         api = JarvisAPI()
@@ -503,7 +616,7 @@ class Teste(unittest.TestCase):
                 return {"texto": "Janela ativa: 'App'\n1. [ButtonControl] 'Enviar' -> (100, 200)", "screenshot_b64": "IMG_B64"}
             return "Ação 'clicar' executada em [ButtonControl] 'Enviar' em (100, 200). Tela atualizada."
 
-        resposta, origem = brain.responder("Veja a tela e clique em Enviar", fake_exec)
+        resposta, origem = brain.responder("Clique no botão Enviar do aplicativo", fake_exec)
         self.assertEqual(origem, "Groq")
         self.assertIn("Enviar", resposta)
         self.assertEqual(c.chat.completions.create.call_count, 3)

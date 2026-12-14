@@ -79,7 +79,10 @@ class Converter:
 
     @torch.inference_mode()
     def convert(self, src, dst, shift=0):
-        data, sr = sf.read(src, dtype="float32", always_2d=True)
+        src_path = Path(src)
+        if not src_path.is_file() or src_path.stat().st_size < 100:
+            raise ValueError("Áudio de origem ausente ou vazio")
+        data, sr = sf.read(str(src_path), dtype="float32", always_2d=True)
         if not 0.08 <= len(data) / sr <= 35:
             raise ValueError("Duração inválida")
         x = soxr.resample(data.mean(axis=1), sr, 16000)

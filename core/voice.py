@@ -10,6 +10,7 @@ import wave
 from collections import deque
 from statistics import median
 
+import numpy as np
 import sounddevice as sd
 
 from core.speech import ROOT, Sintese
@@ -65,6 +66,36 @@ def detectar_barge_in(rms, limiar_base, nivel_saida_rms):
     return float(rms) > max(float(limiar_base) * 2.5, float(nivel_saida_rms) * 1.7)
 
 
+def estimar_trecho_falado(frase, progresso):
+    """Estima as palavras efetivamente reproduzidas de uma frase dada a fração [0..1] tocada."""
+    palavras = str(frase or "").split()
+    if not palavras or progresso <= 0.0:
+        return ""
+    if progresso >= 0.96:
+        return " ".join(palavras)
+    qtd = max(1, min(len(palavras), round(len(palavras) * progresso)))
+    return " ".join(palavras[:qtd])
+
+
+def gerar_bip_escuta(sr=24000, duracao_s=0.05, volume=0.08):
+    """Gera um bip suave/discreto (~50 ms em volume baixo) sinalizando escuta pós-barge-in."""
+    n = max(1, int(sr * duracao_s))
+    t = np.linspace(0.0, duracao_s, n, endpoint=False, dtype=np.float32)
+    freq = np.linspace(860.0, 1140.0, n, dtype=np.float32)
+    fase = 2.0 * np.pi * np.cumsum(freq) / sr
+    envelope = np.sin(np.linspace(0.0, np.pi, n, dtype=np.float32))
+    return (np.sin(fase) * envelope * float(volume)).astype(np.float32)
+
+
+def tocar_bip_escuta():
+    """Reproduz bip discreto de escuta (~50 ms) sem bloquear o loop de captura."""
+    try:
+        tom = gerar_bip_escuta()
+        sd.play(tom, samplerate=24000, blocking=False)
+    except Exception:
+        pass
+
+
 def _parar_sd_seguro():
     try:
         sd.stop()
@@ -108,22 +139,36 @@ class _StreamSaidaContinuo:
             self.formato = None
 
 
-def tocar(wav, cancel, medidor=None, on_rms=None, stream_ctx=None):
+def tocar(wav, cancel, medidor=None, on_rms=None, stream_ctx=None, on_progresso=None):
+    """Reproduz WAV int16 retornando a fração [0..1] efetivamente reproduzida antes de terminar/cortar."""
+    progresso = 0.0
     with wave.open(io.BytesIO(wav)) as f:
         if f.getsampwidth() != 2:
             raise ValueError("Áudio incompatível")
         sr = f.getframerate()
         ch = f.getnchannels()
-        if stream_ctx is not None:
-            out = stream_ctx.obter(sr, ch)
+        total_frames = max(1, f.getnframes())
+        frames_tocados = 0
+        bytes_por_frame = ch * 2
+
+        def _tocar_no_stream(out):
+            nonlocal frames_tocados, progresso
             while not cancel.is_set() and (data := f.readframes(640)):
                 out.write(data)
+                frames_tocados += len(data) // bytes_por_frame
+                progresso = min(1.0, frames_tocados / total_frames)
+                if on_progresso:
+                    on_progresso(progresso)
                 pcm = array.array("h", data)
                 rms = math.sqrt(sum(x * x for x in pcm) / len(pcm)) if pcm else 0.0
                 if on_rms:
                     on_rms(rms)
                 if medidor:
                     medidor(min(1.0, math.sqrt(rms / 5000)))
+
+        if stream_ctx is not None:
+            out = stream_ctx.obter(sr, ch)
+            _tocar_no_stream(out)
             if cancel.is_set():
                 stream_ctx.fechar(abortar=True)
                 _parar_sd_seguro()
@@ -131,19 +176,13 @@ def tocar(wav, cancel, medidor=None, on_rms=None, stream_ctx=None):
             with sd.RawOutputStream(
                 samplerate=sr, channels=ch, dtype="int16", latency="low"
             ) as out:
-                while not cancel.is_set() and (data := f.readframes(640)):
-                    out.write(data)
-                    pcm = array.array("h", data)
-                    rms = math.sqrt(sum(x * x for x in pcm) / len(pcm)) if pcm else 0.0
-                    if on_rms:
-                        on_rms(rms)
-                    if medidor:
-                        medidor(min(1.0, math.sqrt(rms / 5000)))
+                _tocar_no_stream(out)
                 if cancel.is_set():
                     out.abort()
                     _parar_sd_seguro()
     if on_rms:
         on_rms(0.0)
+    return progresso
 
 
 class VoiceEngine:
@@ -153,13 +192,19 @@ class VoiceEngine:
         self.groq = groq
         self.mic_ativo = self.falando = self.modo_wake = False
         self.estado_atual = "idle"
-        self.modo = "rapida"
+        self.modo = "rvc"
         self.sintese = Sintese()
         self.cancel = threading.Event()
         self._turno_lock = threading.Lock()
         self._turno_id = 0
         self._cancelar_turno = threading.Event()
         self._nivel_saida_rms = 0.0
+        self._falado_lock = threading.Lock()
+        self._frases_concluidas = []
+        self._frase_em_curso = ""
+        self._progresso_em_curso = 0.0
+        self.texto_falado_ate_corte = ""
+        self._interrupcao_pendente = ""
         self.audio_lock = threading.Lock()
         self.mic_lock = threading.Lock()
         self.sessao = 0
@@ -178,9 +223,32 @@ class VoiceEngine:
     def _definir_nivel_saida(self, rms):
         self._nivel_saida_rms = float(rms)
 
+    def _snapshot_texto_falado(self):
+        with self._falado_lock:
+            partes_txt = list(self._frases_concluidas)
+            if self._frase_em_curso and self._progresso_em_curso > 0.0:
+                parcial = estimar_trecho_falado(self._frase_em_curso, self._progresso_em_curso)
+                if parcial:
+                    partes_txt.append(parcial)
+            return " ".join(partes_txt).strip()
+
+    def _limpar_rastreio_fala(self):
+        with self._falado_lock:
+            self._frases_concluidas = []
+            self._frase_em_curso = ""
+            self._progresso_em_curso = 0.0
+
+    def consumir_interrupcao(self):
+        """Retorna e limpa o trecho falado até o corte por barge-in para injetar no histórico do Cerebro."""
+        with self._falado_lock:
+            trecho = self._interrupcao_pendente
+            self._interrupcao_pendente = ""
+            return trecho
+
     def novo_turno(self):
         """Inicia um novo turno, cancelando imediatamente áudio e processamento anteriores (<50ms)."""
         with self._turno_lock:
+            estava_falando = self.falando or self.estado_atual == "falando"
             self._turno_id += 1
             self._cancelar_turno.set()
             self.cancel.set()
@@ -190,13 +258,27 @@ class VoiceEngine:
             turno = self._turno_id
             evt = self._cancelar_turno
         _parar_sd_seguro()
+        if estava_falando:
+            trecho = self._snapshot_texto_falado()
+            if trecho:
+                with self._falado_lock:
+                    self.texto_falado_ate_corte = trecho
+                    if not self._interrupcao_pendente:
+                        self._interrupcao_pendente = trecho
         self._medir(0)
         return turno, evt
 
-    def interromper_turno(self):
-        """Interrupção imediata por barge-in ou usuário: corta playback em <50ms e invalida turno anterior."""
+    def interromper_turno(self, tocar_bip=False):
+        """Interrupção imediata por barge-in: corta em <50ms, salva texto falado e toca bip discreto."""
+        trecho = self._snapshot_texto_falado()
         turno, _ = self.novo_turno()
+        if trecho:
+            with self._falado_lock:
+                self.texto_falado_ate_corte = trecho
+                self._interrupcao_pendente = trecho
         self.retomar = 0
+        if tocar_bip:
+            tocar_bip_escuta()
         self.repouso()
         return turno
 
@@ -231,6 +313,7 @@ class VoiceEngine:
         modo = self.modo
         if turno_id is not None and not self.turno_ativo(turno_id):
             return
+        self._limpar_rastreio_fala()
         if modo == "mudo":
             self.falando = False
             self.repouso()
@@ -245,21 +328,38 @@ class VoiceEngine:
                 with self.audio_lock:
                     limite = 85 if modo == "rvc" else 220
                     self._definir_estado("gerando")
-                    for wav in self.sintese.gerar_stream(
+                    for frase_trecho, wav in self.sintese.gerar_stream_com_texto(
                         texto[:1500], modo, cancel, self.aviso, limite=limite
                     ):
                         if cancel.is_set() or (turno_id is not None and not self.turno_ativo(turno_id)):
                             break
-                        if modo == "rapida":
-                            self.aviso("")
+                        self.aviso("")
+                        with self._falado_lock:
+                            self._frase_em_curso = frase_trecho
+                            self._progresso_em_curso = 0.0
+
+                        def _atualizar_prog(p):
+                            with self._falado_lock:
+                                self._progresso_em_curso = p
+
                         self._definir_estado("falando")
-                        tocar(
+                        prog = tocar(
                             wav,
                             cancel,
                             self._medir,
                             on_rms=self._definir_nivel_saida,
                             stream_ctx=stream_ctx,
+                            on_progresso=_atualizar_prog,
                         )
+                        with self._falado_lock:
+                            if not cancel.is_set():
+                                self._frases_concluidas.append(frase_trecho)
+                                self._frase_em_curso = ""
+                                self._progresso_em_curso = 0.0
+                            else:
+                                if isinstance(prog, (int, float)) and prog > 0:
+                                    self._progresso_em_curso = float(prog)
+                                self.texto_falado_ate_corte = self._snapshot_texto_falado_unsafe()
             except Exception as exc:
                 if not cancel.is_set():
                     self.aviso("Falha de áudio • " + type(exc).__name__)
@@ -275,6 +375,14 @@ class VoiceEngine:
                         on_done()
 
         threading.Thread(target=executar, daemon=True).start()
+
+    def _snapshot_texto_falado_unsafe(self):
+        partes_txt = list(self._frases_concluidas)
+        if self._frase_em_curso and self._progresso_em_curso > 0.0:
+            parcial = estimar_trecho_falado(self._frase_em_curso, self._progresso_em_curso)
+            if parcial:
+                partes_txt.append(parcial)
+        return " ".join(partes_txt).strip()
 
     def transcrever(self, pcm):
         texto = ""
@@ -353,12 +461,11 @@ class VoiceEngine:
                         or self.ocupado()
                     )
                     if em_atividade:
-                        # Barge-in dinâmico: ignora eco da caixa, mas interrompe se o usuário falar por ~180ms
                         if detectar_barge_in(rms, base, self._nivel_saida_rms):
                             barge_hits += 1
                             barge_buf.append(raw)
                             if barge_hits >= 4:
-                                self.interromper_turno()
+                                self.interromper_turno(tocar_bip=True)
                                 frames = list(barge_buf)
                                 barge_buf.clear()
                                 antes.clear()
