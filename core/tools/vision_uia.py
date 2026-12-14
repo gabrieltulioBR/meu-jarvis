@@ -20,6 +20,9 @@ import psutil
 from core.overlay import controle_visual, overlay
 
 GW_HWNDNEXT = 2
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+SM_CYSCREEN = 1
 
 TIPOS_INTERATIVOS = {
     "ButtonControl",
@@ -36,7 +39,26 @@ TIPOS_INTERATIVOS = {
     "TreeItemControl",
 }
 
-NAVEGADORES = {"chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe"}
+NAVEGADORES = {"firefox.exe", "chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe"}
+CONTROLES_CHROME_JANELA = {"minimize", "minimizar", "maximize", "maximizar", "restore", "restaurar", "close", "fechar", "sistema", "system"}
+PROCESSOS_BARRAS_IGNORADOS = {
+    "yasb.exe",
+    "rainmeter.exe",
+    "windhawk.exe",
+    "textinputhost.exe",
+    "shellexperiencehost.exe",
+    "searchhost.exe",
+}
+CLASSES_IGNORADAS = {
+    "shell_traywnd",
+    "shell_secondarytraywnd",
+    "progman",
+    "workerw",
+    "yasbbar",
+    "dv2controlhost",
+    "ime",
+    "msctfime ui",
+}
 JANELAS_SISTEMA_IGNORADAS = {
     "",
     "program manager",
@@ -45,6 +67,10 @@ JANELAS_SISTEMA_IGNORADAS = {
     "j.a.r.v.i.s.",
     "j.a.r.v.i.s. overlay",
     "windows input experience",
+    "yasbbar",
+    "yasb",
+    "rainmeter",
+    "windhawk",
 }
 
 _SOM_LOCK = threading.Lock()
@@ -142,45 +168,123 @@ def _nome_processo(pid):
         return ""
 
 
-def obter_janela_real_usuario(pid_ignorar=None):
-    """Percorre o Z-Order (GetWindow / GW_HWNDNEXT) ignorando o PID do Jarvis para achar a janela real do usuário."""
+def _ler_classe_janela(user32, hwnd):
+    try:
+        buf = ctypes.create_unicode_buffer(128)
+        if user32.GetClassNameW(hwnd, buf, 128):
+            return buf.value.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _eh_barra_ou_overlay_ignorado(titulo, classe, processo, ex_style, rect_coords, altura_tela):
+    if titulo.lower() in JANELAS_SISTEMA_IGNORADAS:
+        return True
+    if classe.lower() in CLASSES_IGNORADAS or "yasb" in classe.lower() or "yasb" in titulo.lower():
+        return True
+    if processo.lower() in PROCESSOS_BARRAS_IGNORADOS:
+        return True
+    if ex_style & WS_EX_TOOLWINDOW:
+        return True
+    l, t, r, b = rect_coords
+    largura = r - l
+    altura = b - t
+    if largura <= 60 or altura <= 40:
+        return True
+    # Ignora barras finas docked no topo ou na base com altura < 80px (ex: YasbBar, docks)
+    if altura < 80 and (t <= 24 or (altura_tela > 0 and b >= altura_tela - 24)):
+        return True
+    return False
+
+
+def _inspecionar_hwnd_win32(user32, hwnd, meu_pid, altura_tela, exigir_visivel=True):
+    try:
+        if exigir_visivel and not bool(user32.IsWindowVisible(hwnd)):
+            return None
+        if exigir_visivel and bool(user32.IsIconic(hwnd)):
+            return None
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pid_val = int(pid.value)
+        if pid_val == meu_pid or pid_val <= 0:
+            return None
+        tam = user32.GetWindowTextLengthW(hwnd)
+        if tam <= 0:
+            return None
+        buf = ctypes.create_unicode_buffer(tam + 1)
+        user32.GetWindowTextW(hwnd, buf, tam + 1)
+        titulo = buf.value.strip()
+        classe = _ler_classe_janela(user32, hwnd)
+        processo = _nome_processo(pid_val)
+        ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE)) if hasattr(user32, "GetWindowLongW") else 0
+        rect = _RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        coords = [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)]
+        if _eh_barra_ou_overlay_ignorado(titulo, classe, processo, ex_style, coords, altura_tela):
+            return None
+        return {
+            "hwnd": int(hwnd),
+            "pid": pid_val,
+            "processo": processo,
+            "classe": classe,
+            "titulo": titulo,
+            "retangulo": coords,
+        }
+    except Exception:
+        return None
+
+
+def localizar_janela_app(app_alvo, pid_ignorar=None):
+    """Localiza diretamente via EnumWindows a janela de um aplicativo alvo (ex: 'WhatsApp', 'Firefox')."""
+    alvo_norm = _norm(app_alvo)
+    if not alvo_norm:
+        return None
     meu_pid = os.getpid() if pid_ignorar is None else int(pid_ignorar)
+    encontrada = []
     try:
         user32 = ctypes.windll.user32
+        altura_tela = int(user32.GetSystemMetrics(SM_CYSCREEN)) if hasattr(user32, "GetSystemMetrics") else 1080
+        EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd, _):
+            info = _inspecionar_hwnd_win32(user32, hwnd, meu_pid, altura_tela, exigir_visivel=True)
+            if info:
+                t_norm = _norm(info["titulo"])
+                p_norm = _norm(info["processo"].replace(".exe", ""))
+                if alvo_norm in t_norm or alvo_norm in p_norm or (p_norm and p_norm in alvo_norm):
+                    encontrada.append(info)
+                    return False
+            return True
+
+        user32.EnumWindows(EnumProc(_cb), 0)
+    except Exception:
+        pass
+    return encontrada[0] if encontrada else None
+
+
+def obter_janela_real_usuario(pid_ignorar=None, app_alvo=None):
+    """Retorna a janela real do usuário (via EnumWindows para app_alvo ou Z-Order filtrando Jarvis e barras)."""
+    meu_pid = os.getpid() if pid_ignorar is None else int(pid_ignorar)
+    if app_alvo:
+        direta = localizar_janela_app(app_alvo, pid_ignorar=meu_pid)
+        if direta:
+            return direta
+    try:
+        user32 = ctypes.windll.user32
+        altura_tela = int(user32.GetSystemMetrics(SM_CYSCREEN)) if hasattr(user32, "GetSystemMetrics") else 1080
         hwnd = user32.GetTopWindow(0)
         visitados = 0
         while hwnd and visitados < 250:
             visitados += 1
-            try:
-                visivel = bool(user32.IsWindowVisible(hwnd))
-                minimizada = bool(user32.IsIconic(hwnd))
-                if visivel and not minimizada:
-                    pid = wintypes.DWORD(0)
-                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                    if int(pid.value) != meu_pid and int(pid.value) > 0:
-                        tam = user32.GetWindowTextLengthW(hwnd)
-                        if tam > 0:
-                            buf = ctypes.create_unicode_buffer(tam + 1)
-                            user32.GetWindowTextW(hwnd, buf, tam + 1)
-                            titulo = buf.value.strip()
-                            if titulo and titulo.lower() not in JANELAS_SISTEMA_IGNORADAS:
-                                rect = _RECT()
-                                if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                                    l, t, r, b = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
-                                    if (r - l) > 60 and (b - t) > 40:
-                                        return {
-                                            "hwnd": int(hwnd),
-                                            "pid": int(pid.value),
-                                            "processo": _nome_processo(pid.value),
-                                            "titulo": titulo,
-                                            "retangulo": [l, t, r, b],
-                                        }
-            except Exception:
-                pass
+            info = _inspecionar_hwnd_win32(user32, hwnd, meu_pid, altura_tela, exigir_visivel=True)
+            if info:
+                return info
             hwnd = user32.GetWindow(hwnd, GW_HWNDNEXT)
     except Exception:
         pass
-    return {"hwnd": 0, "pid": 0, "processo": "", "titulo": "", "retangulo": None}
+    return {"hwnd": 0, "pid": 0, "processo": "", "classe": "", "titulo": "", "retangulo": None}
 
 
 def _capturar_imagem(regiao=None):
@@ -380,7 +484,18 @@ def _coletar_elementos_uia(raiz, max_elementos=55, profundidade_max=9, tipos_fil
 
 
 def extrair_texto_ocr(img, offset_x=0, offset_y=0):
-    """Extrai textos e coordenadas via RapidOCR quando disponível (opcional em Python 3.15)."""
+    """Extrai textos e coordenadas via RapidOCR no worker Python 3.12 (.piper) com fallback local."""
+    if img is None:
+        return []
+    try:
+        from core.ai_worker import extrair_ocr_worker
+
+        achados = extrair_ocr_worker(img, offset_x=offset_x, offset_y=offset_y)
+        if achados:
+            return achados
+    except Exception:
+        pass
+
     global _OCR_ENGINE
     try:
         if _OCR_ENGINE is None:
@@ -422,11 +537,12 @@ def inspecionar_janela_ativa(
     use_dom=False,
     max_elementos=55,
     profundidade_max=9,
+    app_alvo=None,
 ):
-    """Inspeciona a janela real do usuário (Z-Order sem PID do Jarvis) com UIA/DOM e Set-of-Mark [1]..[N]."""
+    """Inspeciona a janela real do usuário (filtrando Jarvis/YasbBar ou focando app_alvo) com UIA/DOM e SoM."""
     import uiautomation as auto
 
-    info_z = obter_janela_real_usuario()
+    info_z = obter_janela_real_usuario(app_alvo=app_alvo)
     titulo = info_z.get("titulo", "")
     processo = info_z.get("processo", "")
     hwnd = info_z.get("hwnd", 0)
@@ -461,8 +577,14 @@ def inspecionar_janela_ativa(
     except Exception as exc:
         uia_aviso = f"{type(exc).__name__}: {exc}"
 
+    controles_internos = [
+        e for e in elementos
+        if e.get("tipo") != "DocumentControl"
+        and _norm(e.get("nome", "")) not in CONTROLES_CHROME_JANELA
+    ]
+    precisa_ocr = len(controles_internos) < 4
     img_capturada = None
-    precisa_imagem = incluir_screenshot or set_of_mark or len(elementos) < 4
+    precisa_imagem = incluir_screenshot or set_of_mark or precisa_ocr
     if precisa_imagem:
         try:
             img_capturada = _capturar_imagem(regiao=retangulo)
@@ -472,10 +594,17 @@ def inspecionar_janela_ativa(
     off_x = retangulo[0] if retangulo and len(retangulo) == 4 else 0
     off_y = retangulo[1] if retangulo and len(retangulo) == 4 else 0
 
-    if len(elementos) < 4 and img_capturada is not None:
+    if precisa_ocr and img_capturada is not None:
         ocr_itens = extrair_texto_ocr(img_capturada, offset_x=off_x, offset_y=off_y)
         if ocr_itens:
-            elementos.extend(ocr_itens[: max(0, max_elementos - len(elementos))])
+            existentes = {(_norm(e.get("nome", "")), int(e.get("x", 0)) // 16, int(e.get("y", 0)) // 16) for e in elementos}
+            for item in ocr_itens:
+                if len(elementos) >= max_elementos:
+                    break
+                chave_ocr = (_norm(item.get("nome", "")), int(item.get("x", 0)) // 16, int(item.get("y", 0)) // 16)
+                if chave_ocr not in existentes:
+                    existentes.add(chave_ocr)
+                    elementos.append(item)
 
     mapa_som = {}
     img_final = img_capturada

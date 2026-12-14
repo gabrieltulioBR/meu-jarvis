@@ -6,7 +6,7 @@ import subprocess
 
 import psutil
 
-from core.memory import listar_memorias, salvar_memoria
+from core.memory import buscar_memorias_fts, listar_fatos, listar_memorias, salvar_fato, salvar_memoria
 from core.tools.documents import resolver_caminho
 
 
@@ -41,9 +41,17 @@ def buscar_web_ddg(consulta, extrair_conteudo=False):
         return f"Erro na busca web: {e}"
 
 
-def gerenciar_memoria(acao, conteudo="", categoria="geral"):
-    if acao == "salvar":
+def gerenciar_memoria(acao, conteudo="", categoria="geral", chave=""):
+    acao_norm = str(acao or "listar").strip().lower()
+    if acao_norm == "salvar":
         return salvar_memoria(conteudo, categoria)
+    if acao_norm == "buscar":
+        return buscar_memorias_fts(conteudo or chave)
+    if acao_norm == "salvar_fato":
+        return salvar_fato(chave or categoria, conteudo, categoria=categoria)
+    if acao_norm == "listar_fatos":
+        cat = "" if str(categoria or "").lower() == "geral" else categoria
+        return listar_fatos(categoria=cat or None)
     return listar_memorias()
 
 

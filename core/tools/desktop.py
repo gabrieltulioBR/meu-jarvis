@@ -1,34 +1,51 @@
-"""Automação desktop: mouse real, teclado, janelas, navegador CDP/DOM e WhatsApp inteligente."""
-import asyncio
+"""Automação desktop: mouse real, teclado, Mozilla Firefox (UIA + Marionette) e WhatsApp inteligente."""
 import ctypes
 import glob
 import json
 import os
+from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import time
 import urllib.parse
-import urllib.request
 
-from core.overlay import controle_visual, overlay
+from core.overlay import controle_visual
 from core.tools.vision_uia import (
     _bate_contato,
     _norm,
-    clicar_elemento_id,
     formatar_inspecao_texto,
     inspecionar_janela_ativa,
     interagir_elemento_ui,
+    localizar_janela_app,
     mover_mouse_real,
+    obter_janela_real_usuario,
     obter_mapa_som_atual,
     similaridade_contato,
 )
 
+SW_RESTORE = 9
 ROTULOS_IGNORADOS_WHATSAPP = {
     "conversas", "chats", "contatos", "mensagens", "pesquisar", "resultados",
     "arquivadas", "todas", "nao lidas", "favoritas", "grupos", "status",
     "chamadas", "comunidades", "configuracoes", "whatsapp", "nova conversa",
 }
+
+
+def _ativar_hwnd(hwnd):
+    if not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        if user32.IsIconic(int(hwnd)):
+            user32.ShowWindow(int(hwnd), SW_RESTORE)
+            time.sleep(0.15)
+        user32.SetForegroundWindow(int(hwnd))
+        time.sleep(0.2)
+        return True
+    except Exception:
+        return False
 
 
 def _normalizar_teclas(teclas):
@@ -111,12 +128,17 @@ def controlar_mouse(acao, x=None, y=None, cliques=1, scroll=0):
 
 
 def focar_janela(titulo):
-    import pygetwindow as gw
-
     termo = (titulo or "").strip()
     if not termo:
         return "Informe o título da janela para focar."
     with controle_visual(rotulo=f"JARVIS • {termo[:18]}"):
+        direta = localizar_janela_app(termo)
+        if direta and direta.get("hwnd"):
+            _ativar_hwnd(direta["hwnd"])
+            return f"Janela '{direta['titulo']}' focada."
+
+        import pygetwindow as gw
+
         janelas = gw.getWindowsWithTitle(termo)
         if not janelas:
             alvo = termo.lower()
@@ -211,6 +233,16 @@ def _procurar_atalho_windows(nome_app):
     return None
 
 
+def _caminho_firefox():
+    for cand in (
+        Path(r"C:\Program Files\Mozilla Firefox\firefox.exe"),
+        Path(r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe"),
+    ):
+        if cand.is_file():
+            return str(cand)
+    return shutil.which("firefox")
+
+
 def abrir_app(alvo, tipo="app"):
     alvo = str(alvo or "").strip()
     if tipo == "youtube":
@@ -228,6 +260,11 @@ def abrir_app(alvo, tipo="app"):
         return "WhatsApp aberto."
 
     chave = alvo.lower()
+    if chave in ("firefox", "mozilla firefox", "navegador"):
+        ff = _caminho_firefox()
+        if ff:
+            subprocess.Popen([ff], shell=False)
+            return "Mozilla Firefox aberto."
     mapa_exec = {
         "notepad": ["notepad.exe"],
         "bloco de notas": ["notepad.exe"],
@@ -246,7 +283,6 @@ def abrir_app(alvo, tipo="app"):
         "whatsapp": "whatsapp:",
         "youtube": "https://youtube.com",
         "github": "https://github.com",
-        "navegador": "https://google.com",
     }
     if chave in mapa_exec:
         subprocess.Popen(mapa_exec[chave], shell=False)
@@ -269,143 +305,226 @@ def abrir_app(alvo, tipo="app"):
     return f"Não encontrei '{alvo}' instalado no Windows."
 
 
-# --- Navegador Inteligente (CDP porta 9222 + fallback UIA DOM Mode) ---
+# --- Mozilla Firefox Nativo (UIA Accessibility + Set-of-Mark + Marionette 2828 opcional) ---
 
-def _consultar_abas_cdp(porta=9222, timeout=0.45):
+def _marionette_recv(sock):
+    header = b""
+    while b":" not in header:
+        chunk = sock.recv(1)
+        if not chunk:
+            return None
+        header += chunk
+    tam = int(header[:-1].decode("ascii"))
+    dados = b""
+    while len(dados) < tam:
+        chunk = sock.recv(tam - len(dados))
+        if not chunk:
+            break
+        dados += chunk
+    return json.loads(dados.decode("utf-8", errors="ignore"))
+
+
+def _marionette_send(sock, msg_id, comando, params=None):
+    payload = json.dumps([0, msg_id, comando, params or {}]).encode("utf-8")
+    sock.sendall(f"{len(payload)}:".encode("ascii") + payload)
+    return _marionette_recv(sock)
+
+
+def _executar_marionette(acao, alvo="", texto="", porta=2828):
+    """Conecta via TCP ao Firefox Marionette (127.0.0.1:2828) se Firefox foi iniciado com -marionette."""
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{int(porta)}/json", timeout=timeout) as resp:
-            itens = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        return [t for t in itens if isinstance(t, dict) and t.get("type") == "page"]
-    except Exception:
-        return []
-
-
-async def _avaliar_js_cdp(ws_url, expressao):
-    import websockets
-
-    async with websockets.connect(ws_url, open_timeout=1.5, close_timeout=1.0) as ws:
-        payload = {
-            "id": 1,
-            "method": "Runtime.evaluate",
-            "params": {"expression": expressao, "returnByValue": True},
-        }
-        await ws.send(json.dumps(payload))
-        bruto = await asyncio.wait_for(ws.recv(), timeout=3.0)
-        dados = json.loads(bruto)
-        return dados.get("result", {}).get("result", {}).get("value")
-
-
-def controlar_navegador(acao="ler_pagina", alvo="", texto="", porta_cdp=9222):
-    """Conecta ao navegador existente via CDP (porta 9222) ou usa modo DOM via UIA sem abrir processos pesados."""
-    acao_norm = (acao or "ler_pagina").strip().lower()
-    abas = _consultar_abas_cdp(porta=porta_cdp)
-
-    if abas:
-        if acao_norm == "listar_abas":
-            linhas = [f"{i}. {a.get('title', 'Sem título')} -> {a.get('url', '')}" for i, a in enumerate(abas[:10], 1)]
-            return "Abas abertas via CDP:\n" + "\n".join(linhas)
-
-        aba = abas[0]
-        if alvo and acao_norm in ("ler_pagina", "focar_aba"):
-            for cand in abas:
-                if _norm(alvo) in _norm(f"{cand.get('title', '')} {cand.get('url', '')}"):
-                    aba = cand
-                    break
-
-        ws_url = aba.get("webSocketDebuggerUrl")
-        if ws_url:
+        with socket.create_connection(("127.0.0.1", int(porta)), timeout=0.45) as sock:
+            sock.settimeout(2.5)
+            hello = _marionette_recv(sock)
+            if not isinstance(hello, dict) or "marionetteProtocol" not in hello:
+                return None
+            _marionette_send(sock, 1, "WebDriver:NewSession", {})
             try:
-                if acao_norm == "ler_pagina":
-                    js = (
-                        "(() => ({titulo: document.title, url: location.href, "
-                        "texto: (document.body.innerText || '').slice(0, 2200), "
-                        "links: Array.from(document.querySelectorAll('a,button')).slice(0,25)"
-                        ".map(e => (e.innerText||'').trim()).filter(Boolean)}))()"
+                if acao == "abrir_url" and alvo:
+                    url = alvo if alvo.startswith(("http://", "https://")) else f"https://{alvo}"
+                    _marionette_send(sock, 2, "WebDriver:Navigate", {"url": url})
+                    return f"Firefox Marionette navegou para {url}."
+                if acao == "ler_pagina":
+                    r_title = _marionette_send(sock, 2, "WebDriver:GetTitle", {})
+                    r_url = _marionette_send(sock, 3, "WebDriver:GetCurrentURL", {})
+                    r_txt = _marionette_send(
+                        sock, 4, "WebDriver:ExecuteScript",
+                        {"script": "return (document.body.innerText || '').slice(0, 2000);", "args": []},
                     )
-                    res = asyncio.run(_avaliar_js_cdp(ws_url, js)) or {}
-                    links = ", ".join(res.get("links", [])[:12])
-                    return (
-                        f"Página CDP: {res.get('titulo', aba.get('title', ''))} ({res.get('url', '')})\n"
-                        f"Links/botões: {links}\n"
-                        f"Conteúdo:\n{str(res.get('texto', ''))[:1600]}"
-                    )
-                if acao_norm == "clicar_link" and alvo:
-                    js = (
-                        f"(() => {{ const q = {json.dumps(alvo.lower())}; "
+                    titulo = (r_title[3] or {}).get("value", "") if isinstance(r_title, list) and len(r_title) > 3 else ""
+                    url = (r_url[3] or {}).get("value", "") if isinstance(r_url, list) and len(r_url) > 3 else ""
+                    corpo = (r_txt[3] or {}).get("value", "") if isinstance(r_txt, list) and len(r_txt) > 3 else ""
+                    return f"Firefox (Marionette): {titulo} ({url})\n{corpo}"
+                if acao == "clicar_link" and alvo:
+                    script = (
+                        "const q = arguments[0].toLowerCase();"
                         "const el = Array.from(document.querySelectorAll('a,button,[role=button]'))"
-                        ".find(e => (e.innerText||'').toLowerCase().includes(q)); "
-                        "if (!el) return 'nao_encontrado'; el.click(); return el.innerText.trim() || 'ok'; })()"
+                        ".find(e => (e.innerText||'').toLowerCase().includes(q));"
+                        "if (!el) return 'nao_encontrado'; el.click(); return el.innerText.trim() || 'ok';"
                     )
-                    res = asyncio.run(_avaliar_js_cdp(ws_url, js))
-                    return f"Clique DOM em '{res}'." if res != "nao_encontrado" else f"Link '{alvo}' não encontrado no DOM."
-                if acao_norm == "preencher" and alvo:
-                    js = (
-                        f"(() => {{ const q = {json.dumps(alvo.lower())}; const val = {json.dumps(str(texto))}; "
-                        "const el = Array.from(document.querySelectorAll('input,textarea,[contenteditable=true]'))"
-                        ".find(e => ((e.placeholder||'')+' '+(e.name||'')+' '+(e.ariaLabel||'')).toLowerCase().includes(q)); "
-                        "if (!el) return 'nao_encontrado'; el.focus(); el.value = val; "
-                        "el.dispatchEvent(new Event('input', {bubbles:true})); return 'ok'; })()"
-                    )
-                    res = asyncio.run(_avaliar_js_cdp(ws_url, js))
-                    return f"Campo '{alvo}' preenchido via DOM." if res == "ok" else f"Campo '{alvo}' não encontrado no DOM."
-            except Exception:
-                pass
+                    res = _marionette_send(sock, 2, "WebDriver:ExecuteScript", {"script": script, "args": [alvo]})
+                    val = (res[3] or {}).get("value") if isinstance(res, list) and len(res) > 3 else None
+                    return f"Clique Firefox DOM em '{val}'." if val and val != "nao_encontrado" else None
+            finally:
+                try:
+                    _marionette_send(sock, 99, "WebDriver:DeleteSession", {})
+                except Exception:
+                    pass
+    except Exception:
+        return None
+    return None
 
-    # Fallback leve sem CDP: modo DOM via UIA + Set-of-Mark na janela real do navegador
-    if acao_norm in ("ler_pagina", "listar_abas"):
-        insp = inspecionar_janela_ativa(incluir_screenshot=True, set_of_mark=True, use_dom=True)
+
+def _focar_ou_abrir_firefox():
+    info = localizar_janela_app("Firefox")
+    if info and info.get("hwnd"):
+        _ativar_hwnd(info["hwnd"])
+        return info
+    ff = _caminho_firefox()
+    if ff:
+        subprocess.Popen([ff], shell=False)
+        time.sleep(1.5)
+        info = localizar_janela_app("Firefox")
+        if info and info.get("hwnd"):
+            _ativar_hwnd(info["hwnd"])
+            return info
+    return None
+
+
+def controlar_navegador(acao="ler_pagina", alvo="", texto="", porta_marionette=2828):
+    """Controla o Mozilla Firefox (perfil do usuário) via UIA Accessibility + Set-of-Mark ou Marionette (2828)."""
+    import pyautogui
+    import pyperclip
+
+    acao_norm = (acao or "ler_pagina").strip().lower()
+
+    # 1) Tenta Marionette (127.0.0.1:2828) quando disponível — latência mínima, sem abrir outro browser
+    if acao_norm in ("ler_pagina", "abrir_url", "clicar_link"):
+        res_m = _executar_marionette(acao_norm, alvo=alvo, texto=texto, porta=porta_marionette)
+        if res_m:
+            return res_m
+
+    # 2) Controle nativo no Mozilla Firefox aberto do usuário via EnumWindows + UIA + atalhos
+    with controle_visual(rotulo=f"JARVIS • Firefox"):
+        info_ff = _focar_ou_abrir_firefox()
+        if not info_ff:
+            return "Mozilla Firefox não encontrado aberto nem instalado."
+
+        if acao_norm == "abrir_url" and alvo:
+            url = alvo.strip()
+            if not url.startswith(("http://", "https://")) and "." in url:
+                url = "https://" + url
+            pyautogui.hotkey("ctrl", "l")
+            time.sleep(0.15)
+            pyperclip.copy(url)
+            time.sleep(0.06)
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(0.08)
+            pyautogui.press("enter")
+            return f"URL '{url}' aberta no Mozilla Firefox."
+
+        if acao_norm == "pesquisar_pagina" and alvo:
+            pyautogui.hotkey("ctrl", "f")
+            time.sleep(0.15)
+            pyperclip.copy(str(alvo))
+            time.sleep(0.06)
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(0.08)
+            pyautogui.press("enter")
+            return f"Pesquisa '{alvo}' executada na página do Firefox."
+
+        if acao_norm == "proxima_aba":
+            pyautogui.hotkey("ctrl", "tab")
+            return "Avançou para a próxima aba do Firefox."
+
+        if acao_norm == "aba_anterior":
+            pyautogui.hotkey("ctrl", "shift", "tab")
+            return "Voltou para a aba anterior do Firefox."
+
+        if acao_norm == "ir_aba":
+            num = re.sub(r"\D", "", str(alvo or "1")) or "1"
+            digito = num[0] if num[0] in "123456789" else "1"
+            pyautogui.hotkey("ctrl", digito)
+            return f"Alternou para a aba {digito} no Firefox."
+
+        if acao_norm == "clicar_link" and alvo:
+            return interagir_elemento_ui(alvo, acao="clicar")
+
+        if acao_norm == "preencher" and alvo:
+            return interagir_elemento_ui(alvo, acao="digitar", texto=texto)
+
+        # ler_pagina / listar_abas: UIA Accessibility no Firefox (DocumentControl, HyperlinkControl, ButtonControl, EditControl) + Set-of-Mark
+        insp = inspecionar_janela_ativa(
+            incluir_screenshot=True, set_of_mark=True, use_dom=True, app_alvo="Firefox"
+        )
         insp["texto"] = formatar_inspecao_texto(insp)
         return insp
-    if acao_norm == "clicar_link" and alvo:
-        return interagir_elemento_ui(alvo, acao="clicar")
-    if acao_norm == "preencher" and alvo:
-        return interagir_elemento_ui(alvo, acao="digitar", texto=texto)
-    return f"Ação de navegador '{acao}' concluída via UIA."
 
 
-# --- WhatsApp Inteligente (Set-of-Mark + Correspondência Fonética) ---
+# --- WhatsApp Inteligente (Separação contato/mensagem + EnumWindows WhatsApp.exe + SoM + Fonética) ---
+
+def separar_contato_e_mensagem(contato, mensagem):
+    """Separa contato e mensagem caso o STT os tenha enviado colados (ex: 'MANMISOI' -> ('Manmis', 'Oi'))."""
+    c = str(contato or "").strip()
+    m = str(mensagem or "").strip()
+
+    # Caso 1: palavra colada sem espaço terminando com saudação comum (ex: MANMISOI, ALANOI)
+    if c and " " not in c and len(c) >= 5:
+        m_colado = re.fullmatch(r"([A-Za-zÀ-ÿ]{4,})(oi|ol[áa])$", c, re.I)
+        if m_colado:
+            c = m_colado.group(1).capitalize()
+            saud = m_colado.group(2).capitalize()
+            if not m:
+                m = saud
+
+    # Caso 2: mensagem vazia e contato contendo 'contato mensagem' (ex: 'Manmis oi tudo bem')
+    if c and not m:
+        m_split = re.match(
+            r"^([A-Za-zÀ-ÿ]+(?:\s+(?!oi\b|ol[áa]\b|bom\s+dia\b|boa\s+tarde\b|boa\s+noite\b|tudo\s+bem\b)[A-Za-zÀ-ÿ]+)?)\s+((?:oi|ol[áa]|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem).*)$",
+            c,
+            re.I,
+        )
+        if m_split:
+            c = m_split.group(1).strip()
+            m = m_split.group(2).strip()
+
+    return c, m
+
 
 def _focar_ou_abrir_whatsapp():
-    import pygetwindow as gw
+    direta = localizar_janela_app("WhatsApp")
+    if direta and direta.get("hwnd"):
+        _ativar_hwnd(direta["hwnd"])
+        return True
 
-    def _achar():
-        janelas = gw.getWindowsWithTitle("WhatsApp")
-        if not janelas:
-            janelas = [w for w in gw.getAllWindows() if "whatsapp" in (w.title or "").lower()]
-        return janelas[0] if janelas else None
-
-    win = _achar()
-    if not win:
-        try:
-            os.startfile("whatsapp:")
-            time.sleep(1.8)
-            win = _achar()
-        except OSError:
-            win = None
-    if not win:
-        os.startfile("https://web.whatsapp.com")
-        time.sleep(2.5)
-        win = _achar()
-    if win:
-        try:
-            if getattr(win, "isMinimized", False):
-                win.restore()
-                time.sleep(0.15)
-            win.activate()
-            time.sleep(0.25)
+    try:
+        os.startfile("whatsapp:")
+        time.sleep(1.8)
+        direta = localizar_janela_app("WhatsApp")
+        if direta and direta.get("hwnd"):
+            _ativar_hwnd(direta["hwnd"])
             return True
-        except Exception:
-            return True
-    return False
+    except OSError:
+        pass
+
+    # Fallback: WhatsApp Web no Firefox do usuário
+    controlar_navegador("abrir_url", alvo="https://web.whatsapp.com")
+    time.sleep(2.5)
+    return True
 
 
-def _encontrar_campo_busca_whatsapp(elementos):
+def _encontrar_campo_busca_whatsapp(elementos, retangulo=None):
     pistas = ("pesquis", "search", "procur", "buscar", "nova conversa")
     for el in elementos:
-        if el.get("tipo") == "EditControl":
+        if el.get("tipo") in ("EditControl", "OCRText"):
             txt = _norm(f"{el.get('nome', '')} {el.get('automation_id', '')}")
             if any(p in txt for p in pistas):
-                return el
+                if retangulo and len(retangulo) == 4:
+                    l, t, r, b = retangulo
+                    if el.get("x", 0) <= l + int((r - l) * 0.45) and el.get("y", 0) <= t + int((b - t) * 0.25):
+                        return el
+                else:
+                    return el
     return None
 
 
@@ -414,12 +533,20 @@ def _eh_coluna_esquerda(el, retangulo):
         return True
     l, t, r, b = retangulo
     largura = max(1, r - l)
-    return el.get("x", 0) <= l + int(largura * 0.45) and el.get("y", 0) >= t + 110
+    altura = max(1, b - t)
+    # Exclui barra superior e caixa de busca (topo ~20% da janela) para clicar apenas nos cards da lista
+    min_y = t + max(110, int(altura * 0.20))
+    return el.get("x", 0) <= l + int(largura * 0.45) and el.get("y", 0) >= min_y
+
+
+def _eh_subtitulo_grupo(nome):
+    n = _norm(nome)
+    return "esta no grupo" in n or "is in the group" in n or "stc grupo" in n
 
 
 def _encontrar_card_contato(elementos, contato, retangulo=None):
-    tipos_card = ("ListItemControl", "GroupControl", "ButtonControl", "TextControl")
-    prioridade = {"ListItemControl": 3, "GroupControl": 2, "ButtonControl": 1, "TextControl": 0}
+    tipos_card = ("ListItemControl", "GroupControl", "ButtonControl", "TextControl", "OCRText")
+    prioridade = {"ListItemControl": 4, "GroupControl": 3, "ButtonControl": 2, "OCRText": 1, "TextControl": 0}
 
     candidatos_esq = [
         el for el in elementos
@@ -427,20 +554,23 @@ def _encontrar_card_contato(elementos, contato, retangulo=None):
         and _eh_coluna_esquerda(el, retangulo)
         and _norm(el.get("nome", ""))
         and _norm(el.get("nome", "")) not in ROTULOS_IGNORADOS_WHATSAPP
+        and not _eh_subtitulo_grupo(el.get("nome", ""))
     ]
     base_busca = candidatos_esq or [
         el for el in elementos
         if el.get("tipo") in tipos_card
         and _norm(el.get("nome", ""))
         and _norm(el.get("nome", "")) not in ROTULOS_IGNORADOS_WHATSAPP
+        and not _eh_subtitulo_grupo(el.get("nome", ""))
     ]
 
     melhor = None
-    melhor_chave = (0.0, -1)
+    melhor_chave = (0.0, -1, 0)
     for el in base_busca:
         score = similaridade_contato(el.get("nome", ""), contato)
         if score >= 0.72:
-            chave = (score, prioridade.get(el.get("tipo"), 0))
+            # Desempata por tipo e prefere o resultado mais alto (primeiro card sob Conversas)
+            chave = (round(score, 3), prioridade.get(el.get("tipo"), 0), -int(el.get("y", 0)))
             if chave > melhor_chave:
                 melhor_chave = chave
                 melhor = el
@@ -469,15 +599,20 @@ def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
         return True
 
     def _confere(nome_el):
+        if _eh_subtitulo_grupo(nome_el):
+            return False
         return any(_bate_contato(nome_el, a, limiar=0.72) for a in alvos)
 
+    tipos_cab = ("TextControl", "ButtonControl", "GroupControl", "ListItemControl", "OCRText")
     if ret and len(ret) == 4:
         l, t, r, b = ret
         largura = max(1, r - l)
-        limite_x = l + int(largura * 0.24)
-        limite_y = t + 200
+        altura = max(1, b - t)
+        # Painel direito (cabeçalho da conversa aberta): x > 32% da largura, y nos 18% superiores
+        limite_x = l + int(largura * 0.32)
+        limite_y = t + max(130, int(altura * 0.18))
         for el in elementos:
-            if el.get("tipo") in ("TextControl", "ButtonControl", "GroupControl", "ListItemControl"):
+            if el.get("tipo") in tipos_cab:
                 if el.get("x", 0) >= limite_x and el.get("y", 0) <= limite_y:
                     if _confere(el.get("nome", "")):
                         return True
@@ -490,10 +625,16 @@ def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
 def _encontrar_campo_mensagem_whatsapp(elementos, retangulo=None):
     pistas = ("mensagem", "message", "digite", "type a message", "escreva")
     for el in elementos:
-        if el.get("tipo") == "EditControl":
+        if el.get("tipo") in ("EditControl", "OCRText"):
             txt = _norm(f"{el.get('nome', '')} {el.get('automation_id', '')}")
             if any(p in txt for p in pistas):
-                return el
+                if retangulo and len(retangulo) == 4:
+                    l, t, r, b = retangulo
+                    # Campo de mensagem fica na metade direita e parte inferior da janela
+                    if el.get("x", 0) >= l + int((r - l) * 0.30) and el.get("y", 0) >= t + int((b - t) * 0.72):
+                        return el
+                else:
+                    return el
     edits = [e for e in elementos if e.get("tipo") == "EditControl"]
     if edits:
         if retangulo and len(retangulo) == 4:
@@ -502,23 +643,31 @@ def _encontrar_campo_mensagem_whatsapp(elementos, retangulo=None):
             if edits_dir:
                 return max(edits_dir, key=lambda e: e.get("y", 0))
         return max(edits, key=lambda e: e.get("y", 0))
+    # Fallback geométrico seguro para WhatsApp WebView2 (barra inferior direita de digitação)
+    if retangulo and len(retangulo) == 4:
+        l, t, r, b = retangulo
+        if (r - l) >= 350 and (b - t) >= 250:
+            return {
+                "tipo": "FallbackInput",
+                "nome": "Digite uma mensagem",
+                "x": l + int((r - l) * 0.62),
+                "y": b - 34,
+            }
     return None
 
 
 def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elemento_id=None):
-    """Envia mensagem no WhatsApp usando Set-of-Mark (elemento_id/contato visível) ou busca fonética."""
+    """Envia mensagem no WhatsApp usando EnumWindows (WhatsApp.exe), Set-of-Mark e correspondência fonética."""
     import pyautogui
     import pyperclip
 
-    nome_contato = str(contato or "").strip()
-    texto_msg = str(mensagem or "").strip()
+    nome_contato, texto_msg = separar_contato_e_mensagem(contato, mensagem)
     if not texto_msg:
         return "Informe a mensagem para enviar no WhatsApp."
 
     with controle_visual(rotulo="JARVIS • WhatsApp"):
         _focar_ou_abrir_whatsapp()
 
-        # Caminho 1: Clique direto via ID Set-of-Mark [id] já visto na tela
         if elemento_id is not None:
             mapa = obter_mapa_som_atual()
             item_som = mapa.get(int(elemento_id))
@@ -527,7 +676,7 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elem
                 mover_mouse_real(item_som["x"], item_som["y"], rotulo=f"JARVIS • [{elemento_id}]", duration=0.35)
                 pyautogui.click(item_som["x"], item_som["y"])
                 time.sleep(0.45)
-                insp_chat = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False)
+                insp_chat = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
                 campo_msg = _encontrar_campo_mensagem_whatsapp(
                     insp_chat.get("elementos", []), insp_chat.get("retangulo")
                 )
@@ -542,9 +691,8 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elem
                 pyautogui.press("enter")
                 return f"Mensagem enviada para '{nome_card}' no WhatsApp (selecionado via Set-of-Mark [{elemento_id}])."
 
-        insp_inicial = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False)
+        insp_inicial = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
 
-        # Caminho 2: Conversa já aberta na tela (sem contato especificado ou já batendo com o cabeçalho)
         if not nome_contato or _confirmar_cabecalho_conversa(insp_inicial, nome_contato):
             campo_msg = _encontrar_campo_mensagem_whatsapp(
                 insp_inicial.get("elementos", []), insp_inicial.get("retangulo")
@@ -561,14 +709,13 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elem
                 alvo_txt = nome_contato or "conversa aberta"
                 return f"Mensagem enviada para '{alvo_txt}' no WhatsApp (conversa já aberta confirmada)."
 
-        # Caminho 3: Contato já visível na coluna esquerda sem precisar redigitar na busca
         card_visivel = _encontrar_card_contato(
             insp_inicial.get("elementos", []), nome_contato, retangulo=insp_inicial.get("retangulo")
         )
         if card_visivel and similaridade_contato(card_visivel.get("nome", ""), nome_contato) >= 0.72:
             card = card_visivel
         else:
-            campo_busca = _encontrar_campo_busca_whatsapp(insp_inicial.get("elementos", []))
+            campo_busca = _encontrar_campo_busca_whatsapp(insp_inicial.get("elementos", []), retangulo=insp_inicial.get("retangulo"))
             if campo_busca:
                 bx, by = int(campo_busca["x"]), int(campo_busca["y"])
                 mover_mouse_real(bx, by, rotulo="JARVIS • Buscar", duration=0.35)
@@ -586,8 +733,8 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elem
             card = None
             fim = time.monotonic() + float(timeout_busca)
             while time.monotonic() < fim:
-                time.sleep(0.3)
-                insp_busca = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False)
+                time.sleep(0.45)
+                insp_busca = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
                 card = _encontrar_card_contato(
                     insp_busca.get("elementos", []),
                     nome_contato,
@@ -608,7 +755,7 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elem
         pyautogui.click(cx, cy)
         time.sleep(0.45)
 
-        insp_chat = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False)
+        insp_chat = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
         if not _confirmar_cabecalho_conversa(insp_chat, nome_contato, nome_card=nome_card):
             return (
                 f"Cliquei em '{nome_card}', mas não consegui confirmar "

@@ -106,6 +106,22 @@
     document.getElementById("statRam").textContent = `RAM ${ram}%`;
   };
 
+  window.motorVoz = function(motor) {
+    if (motor && voiceNameLabel) {
+      voiceNameLabel.textContent = String(motor);
+    }
+  };
+
+  window.conectividade = function(status) {
+    const modoRede = status === "offline" ? "offline" : "online";
+    body.dataset.rede = modoRede;
+    if (modoRede === "offline") {
+      window.aviso("Modo offline ativo");
+    } else if (avisoBadge.textContent === "Modo offline ativo") {
+      window.aviso("");
+    }
+  };
+
   window.mensagem = function(role, texto, origem = "", ms = null) {
     const item = document.createElement("div");
     item.className = `msg ${role === "user" ? "user" : "jarvis"}`;

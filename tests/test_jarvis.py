@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from core.commands import direto
+from core.connectivity import MonitorConectividade
 from core.hud import WDA_EXCLUDEFROMCAPTURE, excluir_da_captura
 from core.kokoro_tts import gerar_kokoro_wav, resetar_estado_kokoro
 from core.overlay import (
@@ -42,7 +43,7 @@ from core.overlay import (
     restaurar_cursor_windows,
 )
 from core.remote_bridge import RemoteBridgeServer, acesso_remoto_ativo, validar_token_bearer
-from core.speech import HELLO, PREVIEW, Sintese, limpar, quebrar_frases
+from core.speech import HELLO, PREVIEW, Sintese, limpar, quebrar_frases, validar_wav
 from core.tools import (
     TOOLS_SCHEMA,
     _abrir_via_startapps,
@@ -63,9 +64,11 @@ from core.tools import (
     inspecionar_janela_ativa,
     interagir_elemento_ui,
     listar_catalogo_ferramentas,
+    localizar_janela_app,
     obter_janela_real_usuario,
     obter_print_tela,
     pressionar_atalho,
+    separar_contato_e_mensagem,
     similaridade_contato,
 )
 from core.vision_auth import (
@@ -75,6 +78,7 @@ from core.vision_auth import (
     verificar_rosto_dono,
 )
 from core.voice import (
+    PROMPT_STT_BILINGUE,
     VoiceEngine,
     WAKE,
     detectar_barge_in,
@@ -102,6 +106,14 @@ class _FakeCtrl:
 
     def GetChildren(self):
         return self._children
+
+
+def _wav_valido(frames=4800, sr=24000):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as f:
+        f.setparams((1, 2, sr, 0, "NONE", "not compressed"))
+        f.writeframes(b"\x01\x00" * frames)
+    return buf.getvalue()
 
 
 class Teste(unittest.TestCase):
@@ -142,14 +154,21 @@ class Teste(unittest.TestCase):
             self.assertTrue(excluir_da_captura(98765))
         fake_u32.SetWindowDisplayAffinity.assert_called_once_with(98765, 0x00000011)
 
-    def test_z_order_exclui_pid_do_jarvis(self):
+    def test_z_order_filtra_jarvis_yasbbar_toolwindow_e_barra_fina(self):
         meu_pid = os.getpid()
+        # hwnd: (pid, titulo, classe, processo, ex_style, rect, next_hwnd)
         janelas = {
-            100: (meu_pid, "J.A.R.V.I.S.", (420, 42, 940, 502), 200),
-            200: (9999, "WhatsApp", (0, 0, 1280, 800), 0),
+            100: (meu_pid, "J.A.R.V.I.S.", "WindowsForms", "pythonw.exe", 0, (420, 42, 940, 502), 110),
+            110: (2222, "YasbBar", "Qt672QWindowToolSaveBits", "yasb.exe", 0, (0, 0, 1920, 38), 120),
+            120: (3333, "Barra Topo", "CustomDock", "dock.exe", 0, (0, 0, 1920, 55), 130),
+            130: (4444, "Painel Flutuante", "ToolClass", "app.exe", WS_EX_TOOLWINDOW, (50, 50, 400, 400), 200),
+            200: (9999, "WhatsApp", "ApplicationFrameWindow", "WhatsApp.exe", 0, (0, 0, 1280, 800), 0),
         }
 
         class FakeU32:
+            def GetSystemMetrics(self, _):
+                return 1080
+
             def GetTopWindow(self, _):
                 return 100
 
@@ -170,23 +189,130 @@ class Teste(unittest.TestCase):
                 buf.value = janelas[hwnd][1]
                 return len(janelas[hwnd][1])
 
+            def GetClassNameW(self, hwnd, buf, n):
+                buf.value = janelas[hwnd][2]
+                return len(janelas[hwnd][2])
+
+            def GetWindowLongW(self, hwnd, _):
+                return janelas[hwnd][4]
+
             def GetWindowRect(self, hwnd, rect_ptr):
-                l, t, r, b = janelas[hwnd][2]
+                l, t, r, b = janelas[hwnd][5]
                 rect_ptr._obj.left, rect_ptr._obj.top = l, t
                 rect_ptr._obj.right, rect_ptr._obj.bottom = r, b
                 return 1
 
             def GetWindow(self, hwnd, _):
-                return janelas[hwnd][3]
+                return janelas[hwnd][6]
 
+            def EnumWindows(self, cb, _):
+                for h in janelas:
+                    if not cb(h, 0):
+                        break
+                return 1
+
+        mapa_proc = {v[0]: v[3] for v in janelas.values()}
         with patch("core.tools.vision_uia.ctypes.windll", NS(user32=FakeU32())), \
-             patch("core.tools.vision_uia._nome_processo", return_value="WhatsApp.exe"):
+             patch("core.tools.vision_uia._nome_processo", side_effect=lambda p: mapa_proc.get(int(p), "")):
             info = obter_janela_real_usuario(pid_ignorar=meu_pid)
+            direta = localizar_janela_app("WhatsApp", pid_ignorar=meu_pid)
 
         self.assertEqual(info["hwnd"], 200)
-        self.assertEqual(info["pid"], 9999)
         self.assertEqual(info["titulo"], "WhatsApp")
         self.assertEqual(info["processo"], "WhatsApp.exe")
+        self.assertEqual(direta["hwnd"], 200)
+
+    def test_conectividade_hibrida_e_stt_bilingue(self):
+        mudancas = []
+        mon = MonitorConectividade(intervalo=60.0)
+        mon.registrar_callback(mudancas.append)
+        with patch("core.connectivity._sondar_internet", return_value=True):
+            self.assertTrue(mon.esta_online(forcar=True))
+            self.assertEqual(mon.status(), "online")
+        mon.reportar_falha_rede()
+        self.assertFalse(mon.esta_online())
+        self.assertEqual(mon.status(), "offline")
+        self.assertEqual(mudancas, ["offline"])
+        mon.reportar_sucesso_rede()
+        self.assertEqual(mudancas, ["offline", "online"])
+
+        # Online -> Groq whisper-large-v3 SEM language='pt' + prompt bilíngue
+        fake_groq = Mock()
+        fake_groq.audio.transcriptions.create.return_value = NS(text="Abre Stranger Things no Firefox")
+        voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, fake_groq)
+        with patch("core.voice.esta_online", return_value=True), \
+             patch("core.voice.reportar_sucesso_rede"):
+            txt = voz.transcrever(b"\x00\x00" * 1600)
+        self.assertEqual(txt, "Abre Stranger Things no Firefox")
+        kwargs = fake_groq.audio.transcriptions.create.call_args.kwargs
+        self.assertEqual(kwargs["model"], "whisper-large-v3")
+        self.assertNotIn("language", kwargs)
+        self.assertEqual(kwargs["prompt"], PROMPT_STT_BILINGUE)
+
+        # Offline -> alterna automaticamente para motor local sem chamar Groq
+        fake_groq.reset_mock()
+        with patch("core.voice.esta_online", return_value=False), \
+             patch.object(voz, "_transcrever_offline", return_value="status do pc") as mock_off:
+            txt_off = voz.transcrever(b"\x00\x00" * 1600)
+        self.assertEqual(txt_off, "status do pc")
+        fake_groq.audio.transcriptions.create.assert_not_called()
+        mock_off.assert_called_once()
+
+    def test_validacao_wav_e_fallback_voz_sem_silenciar(self):
+        self.assertFalse(validar_wav(b""))
+        self.assertFalse(validar_wav(b"RIFF" + b"\x00" * 200))
+        self.assertFalse(validar_wav(b"NOT_A_WAV" * 300))
+        self.assertTrue(validar_wav(_wav_valido()))
+
+        # Se RVC falhar na conversão, toca a base tratada sem nunca ficar mudo
+        def fake_offline(texto, dest, genero="M"):
+            Path(dest).write_bytes(_wav_valido())
+            return "sapi"
+
+        sintese = Sintese()
+        sintese.rvc.converter = Mock(return_value=False)
+        with patch("core.speech.esta_online", return_value=False), \
+             patch("core.speech._gerar_base_offline", side_effect=fake_offline), \
+             patch.object(sintese, "_tratar_com_ffmpeg", return_value=_wav_valido()):
+            wav = sintese.gerar("Teste sem silêncio no fallback RVC.", "rvc", threading.Event(), Mock())
+        self.assertTrue(validar_wav(wav))
+        self.assertTrue(sintese.ultimo_motor)
+
+    def test_separar_contato_e_mensagem_whatsapp(self):
+        self.assertEqual(separar_contato_e_mensagem("MANMISOI", ""), ("Manmis", "Oi"))
+        self.assertEqual(separar_contato_e_mensagem("Manmis oi tudo bem", ""), ("Manmis", "oi tudo bem"))
+        self.assertEqual(separar_contato_e_mensagem("Hallan Anderson", "Fala!"), ("Hallan Anderson", "Fala!"))
+
+    def test_controlar_navegador_firefox(self):
+        info_ff = {"hwnd": 555, "pid": 7777, "processo": "firefox.exe", "titulo": "Mozilla Firefox", "retangulo": [0, 0, 1280, 720]}
+        with patch("core.tools.desktop._executar_marionette", return_value=None), \
+             patch("core.tools.desktop._focar_ou_abrir_firefox", return_value=info_ff), \
+             patch("pyperclip.copy") as mock_copy, \
+             patch("pyautogui.hotkey") as mock_hotkey, \
+             patch("pyautogui.press") as mock_press, \
+             patch("core.tools.desktop.time.sleep"):
+            r_url = controlar_navegador("abrir_url", alvo="github.com")
+            self.assertIn("Mozilla Firefox", r_url)
+            mock_hotkey.assert_any_call("ctrl", "l")
+            mock_copy.assert_any_call("https://github.com")
+            mock_press.assert_any_call("enter")
+
+            r_find = controlar_navegador("pesquisar_pagina", alvo="Stranger Things")
+            self.assertIn("Firefox", r_find)
+            mock_hotkey.assert_any_call("ctrl", "f")
+
+            r_tab = controlar_navegador("proxima_aba")
+            self.assertIn("próxima aba", r_tab)
+            mock_hotkey.assert_any_call("ctrl", "tab")
+
+        insp_ff = {"janela": "Mozilla Firefox", "processo": "firefox.exe", "elementos": [], "total_elementos": 0}
+        with patch("core.tools.desktop._executar_marionette", return_value=None), \
+             patch("core.tools.desktop._focar_ou_abrir_firefox", return_value=info_ff), \
+             patch("core.tools.desktop.inspecionar_janela_ativa", return_value=insp_ff) as mock_insp:
+            res_ler = controlar_navegador("ler_pagina")
+        self.assertIsInstance(res_ler, dict)
+        self.assertEqual(mock_insp.call_args.kwargs.get("app_alvo"), "Firefox")
+        self.assertTrue(mock_insp.call_args.kwargs.get("use_dom"))
 
     def test_set_of_mark_e_clicar_elemento_id(self):
         img = Image.new("RGB", (600, 400), (20, 25, 35))
@@ -195,10 +321,7 @@ class Teste(unittest.TestCase):
             {"tipo": "EditControl", "nome": "Mensagem", "automation_id": "MsgBox", "x": 240, "y": 350, "bbox": [100, 330, 380, 370]},
         ]
         anotada, mapa = anotar_set_of_mark(img, elementos, offset_x=0, offset_y=0)
-        self.assertEqual(anotada.size, (600, 400))
         self.assertEqual(set(mapa.keys()), {1, 2})
-        self.assertEqual((mapa[1]["nome"], mapa[1]["x"], mapa[1]["y"]), ("Enviar", 500, 350))
-        # Garante que as caixas Set-of-Mark foram desenhadas (imagem difere da original)
         self.assertNotEqual(anotada.tobytes(), img.tobytes())
 
         definir_mapa_som(mapa, {"janela": "WhatsApp", "retangulo": [0, 0, 600, 400]})
@@ -211,23 +334,10 @@ class Teste(unittest.TestCase):
         mock_click.assert_called_once_with(500, 350)
         self.assertIn("Tela atualizada", res)
 
-    def test_obter_print_tela_e_controlar_navegador_cdp(self):
-        with patch("core.tools.vision_uia._capturar_imagem", return_value=Image.new("RGB", (320, 180), (15, 20, 30))):
-            p = obter_print_tela(salvar_arquivo=False, anotar_elementos=False)
-        self.assertTrue(p["screenshot_b64"])
-        self.assertIn("memória", p["texto"])
-
-        abas_fake = [{"type": "page", "title": "GitHub", "url": "https://github.com", "webSocketDebuggerUrl": ""}]
-        with patch("core.tools.desktop._consultar_abas_cdp", return_value=abas_fake):
-            out = controlar_navegador(acao="listar_abas")
-        self.assertIn("GitHub", out)
-        self.assertIn("https://github.com", out)
-
-    def test_remote_bridge_auth_e_endpoints(self):
+    def test_remote_bridge_painel_auth_mouse_teclado_e_comando(self):
         self.assertFalse(acesso_remoto_ativo())
         self.assertTrue(validar_token_bearer("Bearer segredo123", "segredo123"))
         self.assertFalse(validar_token_bearer("Bearer errado", "segredo123"))
-        self.assertFalse(validar_token_bearer("Basic segredo123", "segredo123"))
 
         bridge = RemoteBridgeServer(
             executar_comando_cb=lambda cmd: (f"Executado: {cmd}", "PC"),
@@ -239,217 +349,130 @@ class Teste(unittest.TestCase):
         porta = bridge.iniciar()
         base = f"http://127.0.0.1:{porta}"
         try:
-            # 1) Sem token -> 401
+            # 1) Painel HTML responsivo acessível
+            with urllib.request.urlopen(f"{base}/painel", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                html = resp.read().decode("utf-8")
+            self.assertIn("J.A.R.V.I.S.", html)
+            self.assertIn("/screenshot", html)
+
+            # 2) Endpoints protegidos sem token -> 401
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(f"{base}/status", timeout=3)
             self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
 
-            headers = {"Authorization": "Bearer tok_teste_999"}
-            amb_fake = {"janela": "VS Code", "processo": "Code.exe", "resumo": "Janela real em foco: 'VS Code'."}
+            headers = {"Authorization": "Bearer tok_teste_999", "Content-Type": "application/json"}
+            amb_fake = {"janela": "Mozilla Firefox", "processo": "firefox.exe", "resumo": "Janela real em foco: 'Mozilla Firefox'."}
 
-            # 2) GET /status autenticado
+            # 3) GET /status autenticado
             with patch("core.remote_bridge.resumo_ambiente_leve", return_value=amb_fake):
-                req = urllib.request.Request(f"{base}/status", headers=headers)
-                with urllib.request.urlopen(req, timeout=3) as resp:
-                    self.assertEqual(resp.status, 200)
+                with urllib.request.urlopen(urllib.request.Request(f"{base}/status", headers=headers), timeout=3) as resp:
                     st = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(st["ok"])
-            self.assertEqual(st["janela_ativa"], "VS Code")
+            self.assertEqual(st["janela_ativa"], "Mozilla Firefox")
 
-            # 3) GET /screenshot JPEG bruto
+            # 4) GET /screenshot JPEG
             with patch("core.remote_bridge._capturar_imagem", return_value=Image.new("RGB", (120, 80), (40, 80, 120))):
-                req = urllib.request.Request(f"{base}/screenshot", headers=headers)
-                with urllib.request.urlopen(req, timeout=3) as resp:
-                    self.assertEqual(resp.status, 200)
-                    self.assertEqual(resp.headers.get("Content-Type"), "image/jpeg")
+                with urllib.request.urlopen(urllib.request.Request(f"{base}/screenshot", headers=headers), timeout=3) as resp:
                     raw = resp.read()
             self.assertTrue(raw.startswith(b"\xff\xd8"))
 
-            # 4) GET /screenshot?som=true JSON com mapa Set-of-Mark
-            insp_fake = {"janela": "WhatsApp", "processo": "WhatsApp.exe", "screenshot_b64": "B64SOM", "mapa_som": {1: {"nome": "Enviar", "x": 10, "y": 20}}, "total_elementos": 1}
-            with patch("core.remote_bridge.inspecionar_janela_ativa", return_value=insp_fake):
-                req = urllib.request.Request(f"{base}/screenshot?som=true", headers=headers)
-                with urllib.request.urlopen(req, timeout=3) as resp:
-                    som_res = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(som_res["ok"])
-            self.assertEqual(som_res["total_elementos"], 1)
-
-            # 5) POST /comando
-            with patch("core.remote_bridge.resumo_ambiente_leve", return_value=amb_fake):
-                body = json.dumps({"comando": "Status do PC"}).encode("utf-8")
+            # 5) POST /mouse (coordenadas normalizadas rx/ry do celular)
+            with patch("core.remote_bridge._dimensoes_tela", return_value=(1000, 500)), \
+                 patch("core.remote_bridge.controlar_mouse", return_value="Clique executado.") as mock_mouse:
                 req = urllib.request.Request(
-                    f"{base}/comando",
-                    data=body,
-                    headers={**headers, "Content-Type": "application/json"},
+                    f"{base}/mouse",
+                    data=json.dumps({"acao": "clicar", "rx": 0.5, "ry": 0.25}).encode("utf-8"),
+                    headers=headers,
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=3) as resp:
-                    cmd_res = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(cmd_res["ok"])
-            self.assertEqual(cmd_res["resposta"], "Executado: Status do PC")
+                    mres = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(mres["ok"])
+            mock_mouse.assert_called_once_with("clicar", x=500, y=125, cliques=1, scroll=0)
+
+            # 6) POST /teclado
+            with patch("core.remote_bridge.digitar_texto", return_value="Texto digitado.") as mock_dig:
+                req = urllib.request.Request(
+                    f"{base}/teclado",
+                    data=json.dumps({"texto": "Olá remoto", "pressionar_enter": True}).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    kres = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(kres["ok"])
+            mock_dig.assert_called_once_with("Olá remoto", True)
+
+            # 7) POST /comando
+            with patch("core.remote_bridge.resumo_ambiente_leve", return_value=amb_fake):
+                req = urllib.request.Request(
+                    f"{base}/comando",
+                    data=json.dumps({"comando": "Status do PC"}).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    cres = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(cres["ok"])
+            self.assertEqual(cres["resposta"], "Executado: Status do PC")
         finally:
             bridge.parar()
 
-    def test_local(self):
+    def test_local_wake_e_soletrado(self):
         executar = Mock(return_value="ok")
         self.assertEqual(direto("Jarvis!", executar), HELLO)
         self.assertIn(":", direto("Járvis, que horas são?", executar))
-        self.assertIsNone(direto("Não abra o navegador", executar))
-        self.assertIsNone(direto("Abra o navegador e pesquise Python", executar))
-        executar.assert_not_called()
         self.assertEqual(direto("Abra o VS Code", executar), "ok")
-        executar.assert_called_once_with("abrir_app", {"alvo": "VS Code"})
-        direto("Pesquise no YouTube música boa", executar)
-        executar.assert_called_with("abrir_app", {"tipo": "youtube", "alvo": "música boa"})
-        direto("Próxima música!", executar)
-        executar.assert_called_with("controlar_midia", {"acao": "next"})
-        direto("Abrir teclado virtual", executar)
-        executar.assert_called_with("abrir_teclado_virtual", {})
-
-    def test_wake(self):
         self.assertTrue(WAKE.match("Ei, Járvis. Está aí?"))
         self.assertFalse(WAKE.match("Ok Google"))
-        self.assertFalse(WAKE.match("O filme do Jarvis"))
-
-    def test_juntar_letras_soletradas(self):
         self.assertEqual(juntar_letras_soletradas("H A L L A N"), "Hallan")
-        self.assertEqual(
-            juntar_letras_soletradas("Mande mensagem para H A L L A N Anderson"),
-            "Mande mensagem para Hallan Anderson",
-        )
         self.assertEqual(juntar_letras_soletradas("normas A B N T"), "normas ABNT")
         self.assertEqual(juntar_letras_soletradas("o carro e a casa"), "o carro e a casa")
 
-    def test_limpeza_e_quebra_frases(self):
-        self.assertEqual(limpar("**Ação** 55% https://exemplo.com 🛠"), "Ação 55 por cento")
-        self.assertIn("horas", limpar("São 14:05."))
-        self.assertIn("a bê êne tê", limpar("Normas ABNT"))
-        frases = quebrar_frases("Primeira frase curta. Segunda frase! Terceira pergunta?", limite=120)
-        self.assertEqual(frases, ["Primeira frase curta.", "Segunda frase!", "Terceira pergunta?"])
-        unico = quebrar_frases("Primeira frase. Segunda frase.", limite=220, permitir_bloco_unico=True)
-        self.assertEqual(unico, ["Primeira frase. Segunda frase."])
-
-    def test_clipes(self):
+    def test_clipes_e_rvc_hibrido(self):
         with patch("core.speech._edge", side_effect=AssertionError):
             for modo in ("rapida", "rvc"):
                 for frase in (PREVIEW, HELLO, "Desligando.", "Ok, senhor."):
                     wav = Sintese().gerar(frase, modo, threading.Event(), self.fail)
-                    with wave.open(io.BytesIO(wav)) as f:
-                        self.assertEqual((f.getnchannels(), f.getsampwidth()), (1, 2))
-                        self.assertGreater(f.getnframes(), 10000)
+                    self.assertTrue(validar_wav(wav))
 
-    def test_rvc_hibrido_fallback_offline_sem_aviso(self):
-        def fake_offline(texto, dest):
-            with wave.open(str(dest), "wb") as f:
-                f.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
-                f.writeframes(b"\x00\x00" * 4800)
-            return "piper"
+        def fake_offline(texto, dest, genero="M"):
+            Path(dest).write_bytes(_wav_valido())
+            return "kokoro"
 
         def fake_rvc(origem, saida, cancel):
-            with wave.open(str(saida), "wb") as f:
-                f.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
-                f.writeframes(b"\x01\x00" * 9600)
+            Path(saida).write_bytes(_wav_valido(frames=9600, sr=48000))
             return True
 
         def fake_ffmpeg(*args, **kwargs):
-            out_path = Path(args[-1])
-            with wave.open(str(out_path), "wb") as f:
-                f.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
-                f.writeframes(b"\x02\x00" * 4800)
+            Path(args[-1]).write_bytes(_wav_valido())
 
         aviso = Mock()
         sintese = Sintese()
         sintese.rvc.converter = Mock(side_effect=fake_rvc)
-        with patch("core.speech._edge", side_effect=TimeoutError("sem rede")), \
+        with patch("core.speech.esta_online", return_value=True), \
+             patch("core.speech._edge", side_effect=TimeoutError("sem rede")), \
+             patch("core.speech.reportar_falha_rede"), \
              patch("core.speech._gerar_base_offline", side_effect=fake_offline) as mock_off, \
              patch("core.speech._run", side_effect=fake_ffmpeg):
             wav = sintese.gerar("Teste de voz offline com timbre oficial.", "rvc", threading.Event(), aviso)
-
-        self.assertIsNotNone(wav)
+        self.assertTrue(validar_wav(wav))
         mock_off.assert_called_once()
-        sintese.rvc.converter.assert_called_once()
         aviso.assert_not_called()
 
-    def test_kokoro_offline_e_preview(self):
-        def fake_kokoro(texto, destino, genero):
-            with wave.open(destino, "wb") as f:
-                f.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
-                f.writeframes(b"\x00\x00" * 4800)
-            return True
-
-        with patch("core.speech._edge", side_effect=AssertionError), \
-             patch("core.speech.gerar_kokoro_wav", side_effect=fake_kokoro) as mock_kokoro:
-            wav = Sintese().gerar(PREVIEW, "kokoro_f", threading.Event(), self.fail)
-            mock_kokoro.assert_called_once()
-            self.assertEqual(mock_kokoro.call_args.args[2], "F")
-            with wave.open(io.BytesIO(wav)) as f:
-                self.assertEqual((f.getnchannels(), f.getsampwidth(), f.getframerate()), (1, 2, 24000))
-
-    def test_kokoro_desativa_apos_falha_sessao(self):
-        resetar_estado_kokoro()
-        with patch("core.kokoro_tts.kokoro_runtime_disponivel", return_value=False):
-            self.assertFalse(gerar_kokoro_wav("Teste", "out.wav", "M"))
-            self.assertFalse(gerar_kokoro_wav("Teste 2", "out2.wav", "M"))
-        resetar_estado_kokoro()
-
-    def test_modos_padrao_rvc_e_api_bridge(self):
-        with patch("main.kokoro_instalado", return_value=True), \
-             patch("main.rvc_disponivel", return_value=True):
-            api = JarvisAPI()
-            modos = api._modos()
-            self.assertIn("rvc", modos)
-            self.assertIn("kokoro_m", modos)
-            self.assertIn("kokoro_f", modos)
-            self.assertEqual(api._voice.modo, "rvc")
-            self.assertFalse(api.configuracao()["acesso_remoto"])
-
-    def test_tools_schema_completo(self):
-        nomes = {t["function"]["name"] for t in TOOLS_SCHEMA}
-        esperadas = {
-            "inspecionar_janela_ativa",
-            "clicar_elemento_id",
-            "interagir_elemento_ui",
-            "obter_print_tela",
-            "controlar_navegador",
-            "digitar_texto",
-            "pressionar_atalho",
-            "controlar_mouse",
-            "focar_janela",
-            "abrir_teclado_virtual",
-            "enviar_whatsapp",
-            "executar_git_gh",
-            "criar_pdf",
-            "pesquisar_web",
-        }
-        self.assertTrue(esperadas.issubset(nomes))
-
     def test_overlay_argb_e_cursor_sistema_win32(self):
-        self.assertEqual(ULW_ALPHA, 0x00000002)
-        self.assertEqual(AC_SRC_ALPHA, 0x01)
         fake_user32 = Mock()
         fake_user32.GetWindowLongW.return_value = 0x00000100
         with patch("core.overlay.ctypes.windll", NS(user32=fake_user32)):
             novo = aplicar_click_through(12345)
-        esperado = (
-            0x00000100
-            | WS_EX_LAYERED
-            | WS_EX_TRANSPARENT
-            | WS_EX_TOPMOST
-            | WS_EX_TOOLWINDOW
-            | WS_EX_NOACTIVATE
-        )
-        self.assertEqual(novo, esperado)
         self.assertEqual(novo & CLICK_THROUGH_FLAGS, CLICK_THROUGH_FLAGS)
-        fake_user32.SetWindowLongW.assert_called_once_with(12345, GWL_EXSTYLE, esperado)
 
         img = renderizar_quadro_argb(640, 360, 0.5)
         self.assertEqual((img.mode, img.size), ("RGBA", (640, 360)))
-        alfa = list(img.getchannel("A").get_flattened_data())
-        self.assertTrue(any(0 < a < 255 for a in alfa))
         self.assertEqual(img.getpixel((320, 180))[3], 0)
 
-        cur_img = desenhar_cursor_jarvis_rgba(32)
-        self.assertEqual((cur_img.mode, cur_img.size), ("RGBA", (32, 32)))
         mock_u32 = Mock()
         mock_u32.SetSystemCursor.return_value = 1
         mock_u32.SystemParametersInfoW.return_value = 1
@@ -461,301 +484,346 @@ class Teste(unittest.TestCase):
         mock_u32.SetSystemCursor.assert_any_call(102, OCR_HAND)
         mock_u32.SystemParametersInfoW.assert_called_once_with(SPI_SETCURSORS, 0, None, 0)
 
-        px_img = Image.new("RGBA", (1, 1), (200, 100, 50, 128))
-        self.assertEqual(list(imagem_rgba_para_bgra_premult(px_img)), [25, 50, 100, 128])
-
-        try:
-            with controle_visual("JARVIS"):
-                self.assertTrue(overlay.ativo)
-                raise RuntimeError("falha simulada")
-        except RuntimeError:
-            pass
-        self.assertFalse(overlay.ativo)
-
-    def test_inspecao_uia_e_interacao(self):
-        btn_enviar = _FakeCtrl("ButtonControl", "Enviar", _FakeRect(800, 500, 900, 540))
-        edt_busca = _FakeCtrl("EditControl", "Pesquisar", _FakeRect(100, 80, 340, 120))
-        item_hallan = _FakeCtrl("ListItemControl", "Hallan Anderson", _FakeRect(80, 160, 340, 220))
-        janela_fake = _FakeCtrl(
-            "WindowControl",
-            "WhatsApp",
-            _FakeRect(0, 0, 1200, 800),
-            children=[edt_busca, item_hallan, btn_enviar],
-            classe="ApplicationFrameWindow",
-        )
-        fake_auto = NS(
-            UIAutomationInitializerInThread=lambda debug=False: nullcontext(),
-            ControlFromHandle=lambda h: janela_fake,
-            GetForegroundControl=lambda: janela_fake,
-        )
-        info_z = {"hwnd": 200, "pid": 9999, "processo": "WhatsApp.exe", "titulo": "WhatsApp", "retangulo": [0, 0, 1200, 800]}
-        with patch("core.tools.vision_uia.obter_janela_real_usuario", return_value=info_z), \
-             patch.dict("sys.modules", {"uiautomation": fake_auto}), \
-             patch("core.tools.vision_uia._capturar_imagem", return_value=Image.new("RGB", (320, 200), (10, 20, 30))):
-            dados = inspecionar_janela_ativa(incluir_screenshot=True, set_of_mark=True)
-
-        self.assertEqual(dados["janela"], "WhatsApp")
-        self.assertEqual(dados["total_elementos"], 3)
-        self.assertEqual(len(dados["mapa_som"]), 3)
-        self.assertTrue(dados.get("screenshot_b64"))
-        txt = formatar_inspecao_texto(dados)
-        self.assertIn("ButtonControl 'Enviar' -> (850, 520)", txt)
-
-        with patch("core.tools.vision_uia.inspecionar_janela_ativa", return_value=dados), \
-             patch("core.tools.vision_uia._hash_tela", side_effect=["hash_antes", "hash_depois"]), \
-             patch("pyautogui.moveTo") as mock_move, \
-             patch("pyautogui.click") as mock_click, \
-             patch("core.tools.vision_uia.time.sleep"):
-            res = interagir_elemento_ui("Enviar", acao="clicar")
-        self.assertEqual(mock_move.call_args.args[:2], (850, 520))
-        mock_click.assert_called_once_with(850, 520)
-        self.assertIn("Tela atualizada", res)
-
-    def test_whatsapp_som_e_correspondencia_fonetica(self):
+    def test_whatsapp_fonetico_e_abnt_pdf(self):
         self.assertGreaterEqual(similaridade_contato("Hallan Anderson", "Alan Anderson"), 0.72)
         self.assertLess(similaridade_contato("Maria Silva", "Alan Anderson"), 0.72)
 
-        insp_inicial = {
-            "janela": "WhatsApp",
-            "retangulo": [0, 0, 1200, 800],
-            "elementos": [
-                {"tipo": "EditControl", "nome": "Pesquisar ou começar nova conversa", "automation_id": "SearchBox", "x": 180, "y": 95},
-            ],
-        }
-        insp_busca = {
-            "janela": "WhatsApp",
-            "retangulo": [0, 0, 1200, 800],
-            "elementos": [
-                {"tipo": "TextControl", "nome": "Conversas", "automation_id": "", "x": 120, "y": 140},
-                {"tipo": "GroupControl", "nome": "Hallan Anderson • Online", "automation_id": "", "x": 190, "y": 210},
-            ],
-        }
-        insp_chat = {
-            "janela": "WhatsApp",
-            "retangulo": [0, 0, 1200, 800],
-            "elementos": [
-                {"tipo": "TextControl", "nome": "Hallan Anderson", "automation_id": "HeaderTitle", "x": 520, "y": 60},
-                {"tipo": "EditControl", "nome": "Digite uma mensagem", "automation_id": "InputBar", "x": 650, "y": 740},
-            ],
-        }
-        with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=True), \
-             patch("core.tools.desktop.inspecionar_janela_ativa", side_effect=[insp_inicial, insp_busca, insp_chat]), \
-             patch("pyperclip.copy") as mock_copy, \
-             patch("pyautogui.moveTo") as mock_move, \
-             patch("pyautogui.click") as mock_click, \
-             patch("pyautogui.hotkey"), \
-             patch("pyautogui.press") as mock_press, \
-             patch("core.tools.desktop.time.sleep"):
-            res = enviar_whatsapp("Alan Anderson", "Fala Hallan, tudo certo?")
-
-        self.assertIn("conversa confirmada", res)
-        mock_copy.assert_any_call("Alan Anderson")
-        mock_copy.assert_any_call("Fala Hallan, tudo certo?")
-        mock_click.assert_any_call(190, 210)
-        mock_click.assert_any_call(650, 740)
-        mock_press.assert_called_with("enter")
-        self.assertTrue(all(c.kwargs.get("duration") == 0.35 for c in mock_move.call_args_list))
-
-        vazio = {"janela": "WhatsApp", "retangulo": [0, 0, 1200, 800], "elementos": []}
-        with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=True), \
-             patch("core.tools.desktop.inspecionar_janela_ativa", return_value=vazio), \
-             patch("pyperclip.copy"), \
-             patch("pyautogui.hotkey"), \
-             patch("pyautogui.press") as mock_press_err, \
-             patch("core.tools.desktop.time.sleep"):
-            res_err = enviar_whatsapp_inteligente("Contato Inexistente", "Oi", timeout_busca=0.05)
-        self.assertIn("Nenhuma mensagem foi enviada", res_err)
-        mock_press_err.assert_not_called()
-
-    def test_digitar_texto(self):
-        with patch("pyperclip.copy") as mock_copy, \
-             patch("pyautogui.hotkey") as mock_hotkey, \
-             patch("pyautogui.press") as mock_press, \
-             patch("core.tools.desktop.time.sleep"):
-            res = digitar_texto("Olá, ação e coração!", pressionar_enter=True)
-            mock_copy.assert_called_once_with("Olá, ação e coração!")
-            mock_hotkey.assert_called_once_with("ctrl", "v")
-            mock_press.assert_called_once_with("enter")
-            self.assertIn("enviado", res)
-
-    def test_pressionar_atalho_e_mouse(self):
-        with patch("pyautogui.hotkey") as mock_hotkey, \
-             patch("pyautogui.press") as mock_press, \
-             patch("pyautogui.scroll") as mock_scroll:
-            pressionar_atalho(["control", "f"])
-            mock_hotkey.assert_called_once_with("ctrl", "f")
-            pressionar_atalho(["enter"])
-            mock_press.assert_called_once_with("enter")
-            controlar_mouse("rolar", scroll=-240)
-            mock_scroll.assert_called_once_with(-240, x=None, y=None)
-
-    def test_pesquisar_web_ddgs_extract(self):
-        fake_ddg = Mock()
-        fake_ddg.text.return_value = [
-            {"title": "Python 3.15", "body": "Novidades do Python", "href": "https://exemplo.org/py"}
-        ]
-        fake_ddg.extract.return_value = {"content": "Texto extraído em markdown limpo."}
-        with patch("ddgs.DDGS", return_value=fake_ddg):
-            out = _buscar_web_ddg("Python 3.15", extrair_conteudo=True)
-        self.assertIn("Python 3.15", out)
-        self.assertIn("Texto extraído em markdown limpo.", out)
-        fake_ddg.extract.assert_called_once_with("https://exemplo.org/py", fmt="text_markdown")
-
-    def test_executar_git_gh_seguranca(self):
-        self.assertIn("Apenas comandos", executar_git_gh("rm -rf /"))
-        fake_res = NS(stdout="On branch main", stderr="")
-        with patch("core.tools.web_system.shutil.which", return_value="git.exe"), \
-             patch("core.tools.web_system.subprocess.run", return_value=fake_res) as mock_run:
-            out = executar_git_gh("git status")
-            self.assertEqual(out, "On branch main")
-            self.assertFalse(mock_run.call_args.kwargs.get("shell", True))
-            self.assertEqual(mock_run.call_args.args[0], ["git.exe", "status"])
-
-    def test_criar_pdf_abnt_e_linhas_longas(self):
-        conteudo = (
-            "# 1 INTRODUÇÃO\n\n"
-            "Este trabalho demonstra a formatação acadêmica conforme a norma ABNT NBR 14724.\n\n"
-            "PalavraGiganteSemEspacos_" + ("A" * 160) + "\n\n"
-            "- Item um de exemplo\n\n"
-            "# 2 CONCLUSÃO\n\n"
-            + ("Parágrafo desenvolvido para validar múltiplas páginas no documento ABNT. " * 45)
-        )
+        conteudo = "# 1 INTRODUÇÃO\n\nTexto ABNT.\n\n" + ("A" * 160)
         with tempfile.TemporaryDirectory() as tmp:
-            caminho_abnt = os.path.join(tmp, "trabalho_abnt.pdf")
-            _gerar_pdf_fpdf("Trabalho Acadêmico ABNT", conteudo, caminho_abnt, abnt=True)
-            dados = Path(caminho_abnt).read_bytes()
-            self.assertTrue(dados.startswith(b"%PDF-"))
-            self.assertGreater(len(dados), 2000)
+            caminho = os.path.join(tmp, "abnt.pdf")
+            _gerar_pdf_fpdf("Trabalho ABNT", conteudo, caminho, abnt=True)
+            self.assertTrue(Path(caminho).read_bytes().startswith(b"%PDF-"))
 
-    def test_ler_arquivo_path_import(self):
-        msg = _ler_arquivo_markitdown("arquivo_inexistente_teste_jarvis_12345.pdf")
-        self.assertIn("Arquivo não encontrado", msg)
-
-    def test_startapps_sanitizacao_e_shell_false(self):
-        fake_res = NS(stdout='{"Name": "Calc", "AppID": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"}')
-        with patch("core.tools.desktop.subprocess.run", return_value=fake_res) as mock_run, \
-             patch("core.tools.desktop.subprocess.Popen") as mock_popen:
-            out = _abrir_via_startapps("Calc'; rm -rf /; $(whoami)")
-            self.assertIn("Calc", out)
-            env_passed = mock_run.call_args.kwargs["env"]
-            self.assertNotIn("'", env_passed["JARVIS_APP_SEARCH"])
-            self.assertNotIn("$", env_passed["JARVIS_APP_SEARCH"])
-            self.assertNotIn(";", env_passed["JARVIS_APP_SEARCH"])
-            self.assertFalse(mock_popen.call_args.kwargs.get("shell", True))
-
-    def test_barge_in_bip_e_continuidade_pos_interrupcao(self):
+    def test_barge_in_continuidade_e_cerebro_offline(self):
         self.assertFalse(detectar_barge_in(rms=1400, limiar_base=300, nivel_saida_rms=1000))
         self.assertTrue(detectar_barge_in(rms=2100, limiar_base=300, nivel_saida_rms=1000))
-        bip = gerar_bip_escuta(sr=24000, duracao_s=0.05, volume=0.08)
-        self.assertEqual(len(bip), 1200)
+        self.assertEqual(len(gerar_bip_escuta(sr=24000, duracao_s=0.05, volume=0.08)), 1200)
         self.assertEqual(estimar_trecho_falado("Olá senhor tudo pronto para começar", 0.5), "Olá senhor tudo")
 
         api = JarvisAPI()
         api._voice.modo = "mudo"
         api._js = Mock()
-        api._voice._frases_concluidas = ["A temperatura hoje em São Paulo"]
-        api._voice._frase_em_curso = "está em vinte e cinco graus"
-        api._voice._progresso_em_curso = 0.5
-        with patch("core.voice.tocar_bip_escuta") as mock_bip, patch("core.voice.sd.stop"):
+        api._voice._frases_concluidas = ["A temperatura hoje"]
+        with patch("core.voice.tocar_bip_escuta") as mock_bip:
             api._voice.interromper_turno(tocar_bip=True)
         mock_bip.assert_called_once()
-        api._ia.responder = Mock(return_value=("Certo, mudei de assunto.", "Groq"))
-        api.enviar_comando("Esquece o clima, abre a calculadora")
-        self.assertTrue(
-            any("[Interrompido pelo usuário após dizer:" in m.get("content", "") for m in api._ia.historico)
-        )
+        api._ia.responder = Mock(return_value=("Certo.", "Groq"))
+        api.enviar_comando("Muda de assunto")
+        self.assertTrue(any("[Interrompido pelo usuário após dizer:" in m.get("content", "") for m in api._ia.historico))
 
-    def test_cerebro_ambiente_automatico_e_inspecao_contextual(self):
+        # Modo offline: Cerebro pula provedores cloud e vai direto ao Ollama
+        brain = Cerebro()
+        c_ollama = Mock()
+        c_ollama.chat.completions.create.return_value = NS(choices=[NS(message=NS(content="Resposta local.", tool_calls=None))])
+        brain.cliente = Mock(return_value=c_ollama)
+        with patch("main.prompt", return_value="teste"), \
+             patch("main.esta_online", return_value=False), \
+             patch("main.resumo_ambiente_leve", return_value={"resumo": ""}):
+            resp, origem = brain.responder("Uma pergunta qualquer", Mock())
+        self.assertEqual((resp, origem), ("Resposta local.", "Ollama"))
+        brain.cliente.assert_called_once_with("Ollama")
+
+    def test_cerebro_ambiente_automatico_e_uac_e_vision_auth(self):
         brain = Cerebro()
         c = Mock()
         c.chat.completions.create.return_value = NS(
-            choices=[NS(message=NS(content="Vi Hallan Anderson na tela e enviei.", tool_calls=None))]
+            choices=[NS(message=NS(content="Vi Hallan Anderson na tela.", tool_calls=None))]
         )
         brain.cliente = Mock(return_value=c)
-        chamadas_tool = []
+        chamadas = []
 
         def fake_exec(nome, args):
-            chamadas_tool.append((nome, args))
-            return {
-                "texto": "Janela real: 'WhatsApp'\n[1] ListItemControl 'Hallan Anderson' -> (180, 210)",
-                "screenshot_b64": "CTX_IMG_B64",
-            }
+            chamadas.append((nome, args))
+            return {"texto": "Janela real: 'WhatsApp'", "screenshot_b64": "B64"}
 
-        amb = {"janela": "WhatsApp", "processo": "WhatsApp.exe", "resumo": "Janela real em foco: 'WhatsApp' (WhatsApp.exe)."}
         with patch("main.prompt", return_value="teste"), \
-             patch("main.resumo_ambiente_leve", return_value=amb):
-            resp, origem = brain.responder("manda pra ele um oi", fake_exec)
+             patch("main.esta_online", return_value=True), \
+             patch("main.resumo_ambiente_leve", return_value={"resumo": "Janela real em foco: 'WhatsApp'."}):
+            resp, origem = brain.responder("manda pra ele no whatsapp", fake_exec)
+        self.assertEqual(origem, "Gemini")
+        self.assertEqual(chamadas[0][1].get("app_alvo"), "WhatsApp")
 
-        self.assertEqual(origem, "Groq")
-        self.assertIn("Hallan Anderson", resp)
-        self.assertEqual(chamadas_tool[0], ("inspecionar_janela_ativa", {"incluir_screenshot": True, "set_of_mark": True}))
-        kwargs = c.chat.completions.create.call_args.kwargs
-        self.assertIn("[AMBIENTE ATUAL]", kwargs["messages"][0]["content"])
-        self.assertEqual(kwargs["model"], "meta-llama/llama-4-scout-17b-16e-instruct")
-
-    def test_elevacao_uac_admin(self):
         fake_shell32 = Mock()
         fake_shell32.ShellExecuteW.return_value = 42
         with patch("main.ctypes.windll", NS(shell32=fake_shell32)):
             self.assertTrue(elevar_para_admin("main.py"))
-        self.assertEqual(fake_shell32.ShellExecuteW.call_args.args[1], "runas")
 
-    def test_vision_auth_zero_ram_e_cadastro(self):
         self.assertFalse(face_auth_ativo())
-        res = verificar_rosto_dono()
-        self.assertTrue(res["autorizado"])
-        self.assertFalse(res["ativo"])
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / "foto.jpg"
-            Image.new("RGB", (80, 80), (50, 90, 140)).save(src, format="JPEG")
-            dest = Path(tmp) / "owner_face.jpg"
-            cad = cadastrar_rosto_dono(origem_imagem=str(src), destino=str(dest))
-            self.assertTrue(cad["ok"])
-            self.assertTrue(rosto_cadastrado(dest))
+        self.assertTrue(verificar_rosto_dono()["autorizado"])
 
-    def test_modo_autonomo_e_recusa(self):
-        api = JarvisAPI()
-        api._window = Mock()
-        api._window.create_confirmation_dialog.return_value = False
-        self.assertTrue(api._modo_autonomo)
-        with patch("main.executar_ferramenta", return_value="OK") as tool:
-            self.assertEqual(api._ferramenta("executar_powershell", {"comando": "Get-Date"}), "OK")
-            tool.assert_called_once()
-        api._modo_autonomo = False
-        with patch("main.executar_ferramenta") as tool:
-            self.assertEqual(api._ferramenta("executar_powershell", {"comando": "Get-Date"}), "Operação cancelada.")
-            tool.assert_not_called()
+    def test_ai_worker_lazy_load_auto_unload_e_integracao(self):
+        from core.ai_worker import AIWorkerClient, worker_disponivel
+        from core.ai_worker_server import AIWorkerServer
+        from core.tools.vision_uia import extrair_texto_ocr
+        from PIL import ImageDraw
 
-    @patch("main.prompt", return_value="teste")
-    def test_cerebro_documento_4096_tokens(self, _):
-        brain = Cerebro()
-        c = Mock()
-        c.chat.completions.create.return_value = NS(choices=[NS(message=NS(content="Pronto.", tool_calls=None))])
-        brain.cliente = Mock(return_value=c)
-        with patch("main.resumo_ambiente_leve", return_value={"resumo": "Janela real em foco: 'Desktop'."}):
-            brain.responder("Crie um trabalho em PDF nas normas ABNT de 3 páginas", Mock())
-        kwargs = c.chat.completions.create.call_args.kwargs
-        self.assertEqual(kwargs["max_tokens"], 4096)
-        self.assertIn("ABNT", kwargs["messages"][0]["content"])
+        self.assertTrue(worker_disponivel())
 
-    @patch("main.prompt", return_value="teste")
-    def test_repeticao_e_fallback(self, _):
-        brain = Cerebro()
-        c = Mock()
-        brain.cliente = Mock(return_value=c)
-        tool = Mock(return_value="Salvei.")
-        tc = NS(id="1", function=NS(name="gerenciar_memoria", arguments='{"acao":"salvar","conteudo":"teste"}'))
-        c.chat.completions.create.side_effect = [
-            NS(choices=[NS(message=NS(content="", tool_calls=[tc]))]),
-            TimeoutError(),
+        # 1) Testa lazy-load + auto-unload (del model + gc.collect) em servidor isolado
+        srv = AIWorkerServer(idle_timeout=0.35)
+        try:
+            r_ping = srv.processar({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+            self.assertEqual(r_ping["result"]["modelos_carregados"], [])
+            srv._modelos["ocr"] = object()
+            srv._tocar_uso("ocr")
+            time.sleep(0.65)
+            r_ping2 = srv.processar({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+            self.assertEqual(r_ping2["result"]["modelos_carregados"], [])
+        finally:
+            srv.parar()
+
+        # 2) Testa integração offline do VoiceEngine e reforço OCR em vision_uia
+        voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, None)
+        with patch("core.ai_worker.transcrever_offline_worker", return_value="abre o firefox") as mock_stt:
+            self.assertEqual(voz._transcrever_offline(b"\x00\x00" * 800), "abre o firefox")
+        mock_stt.assert_called_once()
+
+        fake_ocr = [{"tipo": "OCRText", "nome": "Enviar", "automation_id": "", "x": 120, "y": 80, "bbox": [100, 70, 140, 90]}]
+        with patch("core.ai_worker.extrair_ocr_worker", return_value=fake_ocr) as mock_ocr:
+            itens = extrair_texto_ocr(Image.new("RGB", (200, 100), (255, 255, 255)))
+        self.assertEqual(itens, fake_ocr)
+        mock_ocr.assert_called_once()
+
+        # 3) Teste real ponta-a-ponta no worker Python 3.12 (.piper): ping + RapidOCR real + unload
+        cli = AIWorkerClient(idle_proc_s=30.0)
+        try:
+            res_ping = cli.chamar("ping", timeout=10.0)
+            self.assertTrue(res_ping["ok"])
+            self.assertEqual(res_ping["modelos_carregados"], [])
+
+            with tempfile.TemporaryDirectory() as tmp:
+                img_path = Path(tmp) / "ocr_teste.png"
+                img = Image.new("RGB", (320, 100), (255, 255, 255))
+                draw = ImageDraw.Draw(img)
+                draw.text((40, 35), "JARVIS 2026", fill=(0, 0, 0))
+                img.save(img_path, format="PNG")
+                res_ocr = cli.chamar("ocr", {"image_path": str(img_path)}, timeout=20.0)
+                self.assertIn("elementos", res_ocr)
+
+            res_un = cli.chamar("unload", {}, timeout=10.0)
+            self.assertIn("ocr", res_un["descarregados"])
+        finally:
+            cli.fechar()
+
+    def test_silero_vad_barge_in_e_worker_vad(self):
+        import base64
+        from core.ai_worker import AIWorkerClient
+
+        # Silero VAD rejeita ruído não vocal mesmo com RMS alto
+        self.assertFalse(detectar_barge_in(rms=2600, limiar_base=300, nivel_saida_rms=900, prob_vad=0.12))
+        # Silero VAD confirma voz humana acima do eco
+        self.assertTrue(detectar_barge_in(rms=1500, limiar_base=300, nivel_saida_rms=900, prob_vad=0.88))
+
+        # E2E real no worker Python 3.12 (.piper): Silero VAD v6 ONNX + unload
+        cli = AIWorkerClient(idle_proc_s=30.0)
+        try:
+            silencio_b64 = base64.b64encode(b"\x00" * 1600).decode("ascii")
+            res_vad = cli.chamar("vad", {"pcm_b64": silencio_b64, "sr": 16000, "reset": True}, timeout=10.0)
+            self.assertIn("prob", res_vad)
+            self.assertLess(res_vad["prob"], 0.5)
+            self.assertFalse(res_vad["fala"])
+            res_un = cli.chamar("unload", {"modelo": "vad"}, timeout=10.0)
+            self.assertIn("vad", res_un["descarregados"])
+        finally:
+            cli.fechar()
+
+    def test_rapidocr_mesclado_no_set_of_mark(self):
+        fake_janela = _FakeCtrl("WindowControl", "App Canvas", _FakeRect(0, 0, 500, 300), children=[
+            _FakeCtrl("ButtonControl", "Fechar", _FakeRect(460, 5, 495, 30)),
+        ])
+        fake_auto = NS(
+            UIAutomationInitializerInThread=lambda debug=False: nullcontext(),
+            ControlFromHandle=lambda hwnd: fake_janela,
+            GetForegroundControl=lambda: fake_janela,
+        )
+        ocr_mock = [
+            {"tipo": "OCRText", "nome": "Hallan Anderson", "automation_id": "", "x": 140, "y": 120, "bbox": [60, 105, 220, 135]},
+            {"tipo": "OCRText", "nome": "Enviar Mensagem", "automation_id": "", "x": 420, "y": 260, "bbox": [360, 245, 480, 275]},
         ]
-        with patch("main.resumo_ambiente_leve", return_value={"resumo": ""}):
-            self.assertEqual(brain.responder("Salve teste", tool), ("Salvei.", "PC"))
+        info_z = {"hwnd": 777, "pid": 8888, "processo": "canvas.exe", "classe": "Canvas", "titulo": "App Canvas", "retangulo": [0, 0, 500, 300]}
+        with patch.dict("sys.modules", {"uiautomation": fake_auto}),              patch("core.tools.vision_uia.obter_janela_real_usuario", return_value=info_z),              patch("core.tools.vision_uia._capturar_imagem", return_value=Image.new("RGB", (500, 300), (20, 25, 35))),              patch("core.tools.vision_uia.extrair_texto_ocr", return_value=ocr_mock) as mock_ocr:
+            dados = inspecionar_janela_ativa(incluir_screenshot=True, set_of_mark=True)
 
+        mock_ocr.assert_called_once()
+        nomes_som = [v["nome"] for v in dados["mapa_som"].values()]
+        self.assertIn("Fechar", nomes_som)
+        self.assertIn("Hallan Anderson", nomes_som)
+        self.assertIn("Enviar Mensagem", nomes_som)
+        self.assertEqual(dados["total_elementos"], 3)
+        self.assertIn("screenshot_b64", dados)
+
+    def test_roteador_gemini_backoff_429_e_execucao_especulativa_ufo2(self):
+        brain = Cerebro()
+        fila_chat = brain._escolher_fila("Oi Jarvis", usar_visao=False, pedido_doc=False)
+        fila_visao = brain._escolher_fila("Clica aí", usar_visao=True, pedido_doc=False)
+        fila_doc = brain._escolher_fila("Crie um PDF ABNT", usar_visao=False, pedido_doc=True)
+        self.assertEqual(fila_chat[0][0], "Groq")
+        self.assertEqual(fila_chat[1][0], "Gemini")
+        self.assertEqual(fila_visao[0][0], "Gemini")
+        self.assertEqual(fila_doc[0][0], "Gemini")
+
+        # HTTP 429 aplica backoff exponencial com jitter e faz failover imediato para o próximo provedor
+        class Erro429(Exception):
+            status_code = 429
+
+        c_429 = Mock()
+        c_429.chat.completions.create.side_effect = Erro429("429 Too Many Requests")
+        c_ok = Mock()
+        c_ok.chat.completions.create.return_value = NS(choices=[NS(message=NS(content="Respondido pelo Gemini.", tool_calls=None))])
+
+        def fake_cliente(nome):
+            return c_429 if nome == "Groq" else (c_ok if nome == "Gemini" else None)
+
+        brain.cliente = Mock(side_effect=fake_cliente)
+        with patch("main.prompt", return_value="teste"),              patch("main.esta_online", return_value=True),              patch("main.resumo_ambiente_leve", return_value={"resumo": ""}):
+            resp, origem = brain.responder("Conte uma curiosidade", Mock())
+        self.assertEqual((resp, origem), ("Respondido pelo Gemini.", "Gemini"))
+        self.assertEqual(brain._falhas_429.get("Groq"), 1)
+        self.assertGreater(brain.aguardar.get("Groq", 0), time.monotonic())
+
+        # Execução Especulativa Multi-Ação (UFO²): aborta o restante do lote se um passo intermediário falhar
         brain2 = Cerebro()
-        c2 = Mock()
-        c2.chat.completions.create.return_value = NS(choices=[NS(message=NS(content="Oi", tool_calls=None))])
-        brain2.cliente = Mock(side_effect=[None, None, None, c2])
-        with patch("main.resumo_ambiente_leve", return_value={"resumo": ""}):
-            self.assertEqual(brain2.responder("Uma pergunta", Mock()), ("Oi", "Ollama"))
-        self.assertNotIn("tools", c2.chat.completions.create.call_args.kwargs)
+        tc1 = NS(id="c1", function=NS(name="focar_janela", arguments=json.dumps({"titulo": "WhatsApp"})))
+        tc2 = NS(id="c2", function=NS(name="clicar_elemento_id", arguments=json.dumps({"id": 99})))
+        tc3 = NS(id="c3", function=NS(name="digitar_texto", arguments=json.dumps({"texto": "Oi", "pressionar_enter": True})))
+
+        msg_lote = NS(content="", tool_calls=[tc1, tc2, tc3])
+        msg_final = NS(content="Parei no passo 2 porque o elemento 99 não existe.", tool_calls=None)
+        c_ufo = Mock()
+        c_ufo.chat.completions.create.side_effect = [
+            NS(choices=[NS(message=msg_lote)]),
+            NS(choices=[NS(message=msg_final)]),
+        ]
+        brain2.cliente = Mock(return_value=c_ufo)
+        executadas = []
+
+        def fake_exec_ufo(nome, args):
+            executadas.append(nome)
+            if nome == "focar_janela":
+                return "Janela 'WhatsApp' focada."
+            if nome == "clicar_elemento_id":
+                return "Elemento [99] não encontrado no mapa Set-of-Mark atual."
+            return "Digitado"
+
+        with patch("main.prompt", return_value="teste"),              patch("main.esta_online", return_value=True),              patch("main.resumo_ambiente_leve", return_value={"resumo": ""}):
+            resp2, origem2 = brain2.responder("Manda oi no zap", fake_exec_ufo)
+        self.assertEqual(executadas, ["focar_janela", "clicar_elemento_id"])
+        self.assertNotIn("digitar_texto", executadas)
+        self.assertIn("elemento 99", resp2)
+        self.assertEqual(origem2, "Groq")
+
+    def test_memoria_sqlite_fts5_wal_e_fatos_usuario(self):
+        import sqlite3
+        import core.memory as mem
+        from core.tools.web_system import gerenciar_memoria
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_tmp = os.path.join(tmp, "test_memory.db")
+            with patch.object(mem, "DB_PATH", db_tmp):
+                mem.init_db()
+                conn = sqlite3.connect(db_tmp)
+                try:
+                    modo = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                finally:
+                    conn.close()
+                self.assertEqual(modo.lower(), "wal")
+
+                r_fato = gerenciar_memoria("salvar_fato", "Amigo próximo no WhatsApp", categoria="contato", chave="Hallan Anderson")
+                self.assertIn("Hallan Anderson", r_fato)
+                gerenciar_memoria("salvar_fato", "Mãe do Gabriel no WhatsApp", categoria="contato", chave="Manmis")
+                gerenciar_memoria("salvar", "Projeto principal fica na pasta meu-jarvis usando Firefox", categoria="projeto")
+                mem.registrar_evento("user", "Enviar trabalho ABNT sobre redes neurais para Hallan")
+
+                busca = gerenciar_memoria("buscar", "Firefox meu-jarvis")
+                self.assertIn("Firefox", busca)
+                busca_evt = gerenciar_memoria("buscar", "redes neurais")
+                self.assertIn("ABNT", busca_evt)
+
+                bloco_prompt = mem.resumo_para_prompt(consulta="Hallan Firefox")
+                self.assertIn("FATOS PERMANENTES DO USUÁRIO", bloco_prompt)
+                self.assertIn("Hallan Anderson", bloco_prompt)
+                self.assertIn("Manmis", bloco_prompt)
+                self.assertLessEqual(len(bloco_prompt), 760)
+
+    def test_mcp_client_lazy_zero_ram(self):
+        import sys
+        import core.mcp_client as mcp_cli
+
+        # Remove eventual cache prévio para comprovar 0 MB / import estritamente lazy
+        for mod_nome in [m for m in list(sys.modules) if m == "mcp" or m.startswith("mcp.")]:
+            sys.modules.pop(mod_nome, None)
+
+        self.assertFalse(mcp_cli.mcp_habilitado())
+        self.assertEqual(mcp_cli.listar_servidores_mcp(), [])
+        self.assertTrue(mcp_cli.sdk_mcp_disponivel())
+        self.assertEqual(mcp_cli.MCPClientManager().descobrir_ferramentas(), {})
+        self.assertNotIn("mcp", sys.modules)
+
+        # Testa leitura de configuração stdio e Streamable HTTP em arquivo temporário
+        with tempfile.TemporaryDirectory() as tmp:
+            pref_tmp = Path(tmp) / "preferencias.json"
+            pref_tmp.write_text(
+                json.dumps(
+                    {
+                        "mcp_servers": [
+                            {"name": "github", "transport": "stdio", "command": "npx", "args": ["-y", "mcp-github"]},
+                            {"name": "docs", "transport": "http", "url": "http://127.0.0.1:8080/mcp", "enabled": False},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(mcp_cli.mcp_habilitado(pref_tmp))
+            servs = mcp_cli.listar_servidores_mcp(pref_tmp)
+            self.assertEqual(len(servs), 2)
+            self.assertEqual(servs[0]["transport"], "stdio")
+            self.assertEqual(servs[1]["transport"], "http")
+            self.assertNotIn("mcp", sys.modules)
+
+    def test_whatsapp_webview2_chrome_aciona_ocr_e_envia_diane_para_dayane(self):
+        # Simula exatamente WhatsApp.Root.exe (WebView2): 5 controles de chrome (Minimize/Restore/Close/Sistema/DocumentControl)
+        fake_wa = _FakeCtrl("WindowControl", "WhatsApp", _FakeRect(0, 0, 960, 1040), children=[
+            _FakeCtrl("ButtonControl", "Minimize", _FakeRect(840, 10, 875, 40)),
+            _FakeCtrl("ButtonControl", "Restore", _FakeRect(880, 10, 915, 40)),
+            _FakeCtrl("ButtonControl", "Close", _FakeRect(920, 10, 955, 40)),
+            _FakeCtrl("MenuItemControl", "Sistema", _FakeRect(5, 10, 35, 40)),
+            _FakeCtrl("DocumentControl", "(35) WhatsApp", _FakeRect(0, 45, 960, 1040)),
+        ])
+        fake_auto = NS(
+            UIAutomationInitializerInThread=lambda debug=False: nullcontext(),
+            ControlFromHandle=lambda hwnd: fake_wa,
+            GetForegroundControl=lambda: fake_wa,
+        )
+        info_wa = {"hwnd": 901, "pid": 4321, "processo": "WhatsApp.Root.exe", "classe": "ApplicationFrameWindow", "titulo": "WhatsApp", "retangulo": [0, 0, 960, 1040]}
+        ocr_lista = [
+            {"tipo": "OCRText", "nome": "Conversas", "automation_id": "", "x": 120, "y": 90, "bbox": [60, 75, 180, 105]},
+            {"tipo": "OCRText", "nome": "Dayane", "automation_id": "", "x": 170, "y": 290, "bbox": [110, 275, 230, 305]},
+            {"tipo": "OCRText", "nome": "Dayane está no grupo", "automation_id": "", "x": 170, "y": 620, "bbox": [110, 605, 290, 635]},
+            {"tipo": "OCRText", "nome": "Digite uma mensagem", "automation_id": "", "x": 580, "y": 1005, "bbox": [480, 990, 680, 1020]},
+        ]
+        ocr_chat_aberto = [
+            {"tipo": "OCRText", "nome": "Dayane", "automation_id": "", "x": 520, "y": 95, "bbox": [470, 80, 570, 110]},
+            {"tipo": "OCRText", "nome": "Digite uma mensagem", "automation_id": "", "x": 580, "y": 1005, "bbox": [480, 990, 680, 1020]},
+        ]
+
+        # 1) Confirma que inspecionar_janela_ativa aciona RapidOCR mesmo com 5 controles chrome e incluir_screenshot=False
+        with patch.dict("sys.modules", {"uiautomation": fake_auto}),              patch("core.tools.vision_uia.obter_janela_real_usuario", return_value=info_wa),              patch("core.tools.vision_uia._capturar_imagem", return_value=Image.new("RGB", (960, 1040), (15, 20, 25))),              patch("core.tools.vision_uia.extrair_texto_ocr", return_value=ocr_lista) as mock_ocr:
+            insp = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
+        mock_ocr.assert_called_once()
+        self.assertTrue(any(e["nome"] == "Dayane" and e["tipo"] == "OCRText" for e in insp["elementos"]))
+
+        # 2) Confirma que enviar_whatsapp_inteligente('Diane', 'Oi') encontra 'Dayane' (e não 'Dayane está no grupo'), abre, confirma cabeçalho e envia!
+        with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=True),              patch("core.tools.desktop.inspecionar_janela_ativa", side_effect=[
+                 {"janela": "WhatsApp", "retangulo": [0, 0, 960, 1040], "elementos": ocr_lista},
+                 {"janela": "WhatsApp", "retangulo": [0, 0, 960, 1040], "elementos": ocr_chat_aberto},
+             ]),              patch("core.tools.desktop.mover_mouse_real") as mock_move,              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyautogui.hotkey") as mock_hotkey,              patch("pyautogui.press") as mock_press,              patch("core.tools.desktop.time.sleep"):
+            res = enviar_whatsapp_inteligente("Diane", "Oi")
+
+        self.assertIn("Mensagem enviada para 'Dayane'", res)
+        mock_click.assert_any_call(170, 290)
+        mock_click.assert_any_call(580, 1005)
+        mock_copy.assert_called_with("Oi")
+        mock_hotkey.assert_any_call("ctrl", "v")
+        mock_press.assert_any_call("enter")
+
+

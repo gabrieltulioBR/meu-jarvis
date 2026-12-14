@@ -1,18 +1,22 @@
-"""Síntese PT-BR híbrida (RVC oficial do J.A.R.V.I.S. com fallback offline automático)."""
-from core.kokoro_tts import kokoro_instalado, gerar_kokoro_wav
+"""Síntese PT-BR híbrida com validação obrigatória de WAV e fallback sem silêncio."""
 import asyncio
+from collections import OrderedDict
+import io
 import json
 import os
+from pathlib import Path
 import queue
 import re
 import subprocess
 import tempfile
 import threading
 import time
-from pathlib import Path
-from collections import OrderedDict
+import wave
 
 import edge_tts
+
+from core.connectivity import esta_online, reportar_falha_rede, reportar_sucesso_rede
+from core.kokoro_tts import gerar_kokoro_wav, kokoro_instalado
 
 ROOT = Path(__file__).resolve().parents[1]
 VOICES = ROOT / "vozes"
@@ -22,12 +26,27 @@ PIPER = ROOT / ".piper/Scripts/piper.exe"
 MODEL = VOICES / "pt_BR-faber-medium.onnx"
 FLAGS = subprocess.CREATE_NO_WINDOW
 FFMPEG = Path.home() / "scoop/apps/ffmpeg/current/bin/ffmpeg.exe"
-FILTER = ("aresample=24000,asetrate=21600,aresample=24000,atempo=1.10,"
-          "highpass=f=65,bass=g=3:f=145,acompressor=threshold=0.08:ratio=2:"
-          "attack=10:release=140:makeup=1.6,alimiter=limit=0.90")
-MIX = "[0:a]aresample=48000,volume=1.4[a];[1:a]lowpass=f=6600[b];[a][b]amix=inputs=2:weights='0.33 0.67':duration=first,asetrate=43200,aresample=24000,atempo=1.12,highpass=f=65,bass=g=3:f=145,acompressor=threshold=0.09:ratio=2:attack=10:release=140:makeup=1.45,alimiter=limit=0.90"
+FILTER = ("aresample=24000,highpass=f=65,acompressor=threshold=0.09:ratio=2:"
+          "attack=10:release=140:makeup=1.2,alimiter=limit=0.92")
+MIX = "[1:a]aresample=24000,highpass=f=65,lowpass=f=7600,acompressor=threshold=0.09:ratio=2:attack=10:release=140:makeup=1.15,alimiter=limit=0.92"
 HELLO = "Ok, senhor. Estou por aqui. Em que posso ajudar?"
 PREVIEW = "À sua disposição, Gabriel. O que manda hoje?"
+
+
+def validar_wav(wav_bytes) -> bool:
+    """Valida obrigatoriamente que o WAV existe, tem > 1024 bytes e frames PCM 16-bit válidos."""
+    if not isinstance(wav_bytes, (bytes, bytearray)) or len(wav_bytes) <= 1024:
+        return False
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as f:
+            return (
+                f.getsampwidth() == 2
+                and f.getnchannels() in (1, 2)
+                and f.getframerate() >= 8000
+                and f.getnframes() > 200
+            )
+    except Exception:
+        return False
 
 
 def limpar(texto):
@@ -49,7 +68,7 @@ def quebrar_frases(texto, limite=220, permitir_bloco_unico=False):
     texto = " ".join((texto or "").split())
     if not texto:
         return []
-    if permitir_bloco_unico and len(texto) <= 260:
+    if permitir_bloco_unico and len(texto) <= 140:
         return [texto]
     brutas = re.split(r"(?<=[.!?])\s+", texto)
     resultado = []
@@ -102,7 +121,7 @@ class Conversor:
                 self.proc.stdout.close()
                 self.proc = None
 
-    def converter(self, origem, saida, cancel):
+    def converter(self, origem, saida, cancel, timeout_s=18.0):
         with self.lock:
             if self.timer:
                 self.timer.cancel()
@@ -127,7 +146,7 @@ class Conversor:
             proc.stdin.write(json.dumps(dict(src=str(origem), dst=str(saida))) + "\n")
             proc.stdin.flush()
             threading.Thread(target=ler, daemon=True).start()
-            fim = time.monotonic() + 50
+            fim = time.monotonic() + float(timeout_s)
             while not cancel.is_set() and time.monotonic() < fim:
                 try:
                     ok = resposta.get(timeout=0.1)
@@ -139,16 +158,20 @@ class Conversor:
                     pass
             proc.kill()
             proc.wait(timeout=5)
+            self.proc = None
             return False
 
 
-async def _edge(texto, arquivo, cancel, timeout=2.5):
+async def _edge(texto, arquivo, cancel, timeout=6):
+    # edge-tts 7.4+ exige int para connect_timeout e receive_timeout!
+    c_to = int(max(3, min(5, round(timeout))))
+    r_to = int(max(5, round(timeout)))
     voz = edge_tts.Communicate(
         texto,
         "pt-BR-AntonioNeural",
-        rate="-2%",
-        connect_timeout=min(2.0, timeout),
-        receive_timeout=timeout,
+        rate="+4%",
+        connect_timeout=c_to,
+        receive_timeout=r_to,
         max_retries=0,
     )
     task = asyncio.create_task(voz.save(str(arquivo)))
@@ -156,7 +179,7 @@ async def _edge(texto, arquivo, cancel, timeout=2.5):
     try:
         while not task.done():
             if cancel.is_set() or time.monotonic() >= limite:
-                raise TimeoutError
+                raise TimeoutError("Edge TTS timeout")
             await asyncio.wait([task], timeout=0.06)
         await task
     finally:
@@ -171,7 +194,7 @@ def _run(*args, data=None):
 
 
 def _gerar_sapi_offline(texto, destino_wav):
-    """Fallback 100% local via Windows SAPI5 (System.Speech) quando Edge, Piper e Kokoro não estão disponíveis."""
+    """Fallback 100% local via Windows SAPI5 (System.Speech)."""
     ps = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
@@ -189,23 +212,23 @@ def _gerar_sapi_offline(texto, destino_wav):
             capture_output=True, text=True, timeout=10, env=env, creationflags=FLAGS
         )
         p = Path(destino_wav)
-        return res.returncode == 0 and p.is_file() and p.stat().st_size > 1000
+        return res.returncode == 0 and p.is_file() and validar_wav(p.read_bytes())
     except Exception:
         return False
 
 
-def _gerar_base_offline(texto, base_wav):
-    """Gera áudio base 100% offline na ordem: Piper local -> Kokoro -> Windows SAPI5."""
+def _gerar_base_offline(texto, base_wav, genero="M"):
+    """Gera áudio base 100% offline validado: Kokoro -> Piper local -> Windows SAPI5."""
+    if gerar_kokoro_wav(texto, str(base_wav), genero):
+        if base_wav.is_file() and validar_wav(base_wav.read_bytes()):
+            return "kokoro"
     if piper_instalado():
         try:
             _run(PIPER, "-m", MODEL, "-f", base_wav, data=(texto + "\n").encode("utf-8"))
-            if base_wav.is_file() and base_wav.stat().st_size > 500:
+            if base_wav.is_file() and validar_wav(base_wav.read_bytes()):
                 return "piper"
         except Exception:
             pass
-    if gerar_kokoro_wav(texto, str(base_wav), "M"):
-        if base_wav.is_file() and base_wav.stat().st_size > 500:
-            return "kokoro"
     if _gerar_sapi_offline(texto, base_wav):
         return "sapi"
     return None
@@ -216,9 +239,9 @@ class Sintese:
         self.rvc = Conversor()
         self.cache = OrderedDict()
         self._kokoro_aviso_exibido = False
+        self.ultimo_motor = ""
 
     def gerar_stream_com_texto(self, texto, modo, cancel, aviso, limite=220):
-        """Sintetiza em fluxo contínuo produzindo pares (frase, wav) para rastrear o que já foi falado."""
         frases = quebrar_frases(
             texto,
             limite=limite,
@@ -237,7 +260,7 @@ class Sintese:
                     wav = self.gerar(frase, modo, cancel, aviso)
                     if cancel.is_set():
                         break
-                    if wav:
+                    if wav and validar_wav(wav):
                         while not cancel.is_set():
                             try:
                                 fila.put((frase, wav), timeout=0.05)
@@ -274,9 +297,29 @@ class Sintese:
             worker.join(timeout=0.5)
 
     def gerar_stream(self, texto, modo, cancel, aviso, limite=220):
-        """Compatibilidade: gera apenas os bytes WAV em fluxo contínuo."""
         for _, wav in self.gerar_stream_com_texto(texto, modo, cancel, aviso, limite=limite):
             yield wav
+
+    def _tratar_com_ffmpeg(self, base, saida, convertido=None):
+        ffmpeg_bin = FFMPEG if FFMPEG.exists() else "ffmpeg"
+        args = [ffmpeg_bin, "-loglevel", "error", "-y", "-i", base]
+        try:
+            if convertido is not None:
+                _run(*args, "-i", convertido, "-filter_complex", MIX, saida)
+            else:
+                _run(*args, "-af", FILTER, saida)
+            if saida.is_file():
+                wav = saida.read_bytes()
+                if validar_wav(wav):
+                    return wav
+        except Exception:
+            pass
+        # Se FFmpeg falhar mas a base já for um WAV válido, toca a base direto sem nunca ficar mudo!
+        if base.is_file() and base.suffix.lower() == ".wav":
+            bruto = base.read_bytes()
+            if validar_wav(bruto):
+                return bruto
+        return None
 
     def gerar(self, frase, modo, cancel, aviso):
         clipes = {HELLO: "saudacao", "Ok, senhor.": "ok", "Desligando.": "desligando",
@@ -284,7 +327,10 @@ class Sintese:
         if frase in clipes and modo not in ("piper", "kokoro_m", "kokoro_f"):
             arquivo = VOICES / (clipes[frase] + ".wav")
             if arquivo.is_file():
-                return arquivo.read_bytes()
+                dados = arquivo.read_bytes()
+                if validar_wav(dados):
+                    self.ultimo_motor = "Jarvis RVC" if modo == "rvc" else "Edge Neural"
+                    return dados
         texto = limpar(frase)
         if not texto or cancel.is_set():
             return None
@@ -292,76 +338,99 @@ class Sintese:
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
+
         with tempfile.TemporaryDirectory(prefix="jarvis-") as temp:
-            base = Path(temp) / "base.mp3"
+            base_mp3 = Path(temp) / "base.mp3"
             base_wav = Path(temp) / "base.wav"
             saida = Path(temp) / "fala.wav"
             convertido = Path(temp) / "convertido.wav"
+            base = None
+            motor_base = ""
 
+            # 1) Modo Kokoro direto (com fallback automático para Edge Neural -> SAPI5)
             if modo in ("kokoro_m", "kokoro_f"):
                 genero = "F" if modo == "kokoro_f" else "M"
                 if gerar_kokoro_wav(texto, str(base_wav), genero):
-                    if cancel.is_set():
-                        return None
-                    wav = base_wav.read_bytes()
-                    if not cancel.is_set() and modo == key[0]:
+                    wav = base_wav.read_bytes() if base_wav.is_file() else b""
+                    if not cancel.is_set() and validar_wav(wav):
+                        self.ultimo_motor = "Kokoro Fem." if genero == "F" else "Kokoro Masc."
                         self.cache[key] = wav
                         while len(self.cache) > 12:
                             self.cache.popitem(last=False)
-                    return wav
+                        return wav
                 if cancel.is_set():
                     return None
-                if not self._kokoro_aviso_exibido:
-                    aviso("Kokoro indisponível. Usando voz padrão.")
-                    self._kokoro_aviso_exibido = True
-                modo = "rvc" if rvc_disponivel() else "rapida"
+                modo = "rapida"
 
-            if cancel.is_set():
-                return None
-
+            # 2) Geração da base conforme modo e conectividade
             if modo == "piper":
                 origem_off = _gerar_base_offline(texto, base_wav)
-                if not origem_off:
-                    return None
-                base = base_wav
+                if origem_off:
+                    base = base_wav
+                    motor_base = {"piper": "Piper local", "kokoro": "Kokoro PT-BR", "sapi": "SAPI5 local"}[origem_off]
             elif modo in ("rapida", "rvc"):
                 edge_ok = False
-                try:
-                    asyncio.run(_edge(texto, base, cancel, timeout=2.5 if modo == "rvc" else 4.5))
-                    edge_ok = base.is_file() and base.stat().st_size > 200
-                except Exception:
-                    edge_ok = False
+                if esta_online():
+                    try:
+                        asyncio.run(_edge(texto, base_mp3, cancel, timeout=6.0))
+                        edge_ok = base_mp3.is_file() and base_mp3.stat().st_size > 1024
+                        if edge_ok:
+                            reportar_sucesso_rede()
+                            base = base_mp3
+                            motor_base = "Edge Neural"
+                    except TimeoutError:
+                        edge_ok = False
+                    except Exception:
+                        edge_ok = False
+                        reportar_falha_rede()
                 if cancel.is_set():
                     return None
                 if not edge_ok:
-                    # Fallback automático 100% offline (Piper -> Kokoro -> SAPI5) sem exibir erro de rede
                     origem_off = _gerar_base_offline(texto, base_wav)
-                    if not origem_off:
-                        return None
-                    base = base_wav
+                    if origem_off:
+                        base = base_wav
+                        motor_base = {"piper": "Piper local", "kokoro": "Kokoro PT-BR", "sapi": "SAPI5 local"}[origem_off]
 
-            if cancel.is_set():
+            if cancel.is_set() or base is None:
+                # Última linha de defesa: SAPI5 local garantido
+                if not cancel.is_set() and _gerar_sapi_offline(texto, base_wav):
+                    wav = base_wav.read_bytes()
+                    if validar_wav(wav):
+                        self.ultimo_motor = "SAPI5 local"
+                        return wav
                 return None
 
-            ffmpeg_bin = FFMPEG if FFMPEG.exists() else "ffmpeg"
-            args = [ffmpeg_bin, "-loglevel", "error", "-y", "-i", base]
-
+            # 3) Conversão RVC (se falhar ou demorar, toca a base tratada sem nunca ficar mudo)
+            wav = None
             if modo == "rvc":
+                ok_rvc = False
                 try:
-                    ok = self.rvc.converter(base, convertido, cancel)
+                    ok_rvc = self.rvc.converter(base, convertido, cancel)
                 except (OSError, subprocess.SubprocessError):
-                    ok = False
+                    ok_rvc = False
                 if cancel.is_set():
                     return None
-                if ok and convertido.is_file() and convertido.stat().st_size > 500:
-                    _run(*args, "-i", convertido, "-filter_complex", MIX, saida)
-                else:
-                    # Mesmo se o conversor RVC falhar pontualmente, entrega a voz tratada sem quebrar a fala
-                    _run(*args, "-af", FILTER, saida)
+                if ok_rvc and convertido.is_file() and validar_wav(convertido.read_bytes()):
+                    wav = self._tratar_com_ffmpeg(base, saida, convertido=convertido)
+                    if wav:
+                        self.ultimo_motor = f"Jarvis RVC ({motor_base})"
+                if wav is None:
+                    wav = self._tratar_com_ffmpeg(base, saida)
+                    if wav:
+                        self.ultimo_motor = motor_base or "Edge Neural"
             else:
-                _run(*args, "-af", FILTER, saida)
+                wav = self._tratar_com_ffmpeg(base, saida)
+                if wav:
+                    self.ultimo_motor = motor_base or "Edge Neural"
 
-            wav = saida.read_bytes()
+            # 4) Validação final obrigatória + garantia anti-mudez
+            if not validar_wav(wav):
+                if _gerar_sapi_offline(texto, base_wav):
+                    wav = base_wav.read_bytes()
+                    self.ultimo_motor = "SAPI5 local"
+                else:
+                    return None
+
             if not cancel.is_set() and modo == key[0]:
                 self.cache[key] = wav
                 while len(self.cache) > 12:

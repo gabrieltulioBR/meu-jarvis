@@ -13,6 +13,7 @@ from core.tools.desktop import (
     enviar_whatsapp_inteligente,
     focar_janela,
     pressionar_atalho,
+    separar_contato_e_mensagem,
 )
 from core.tools.documents import (
     criar_pdf,
@@ -28,6 +29,7 @@ from core.tools.vision_uia import (
     formatar_inspecao_texto,
     inspecionar_janela_ativa,
     interagir_elemento_ui,
+    localizar_janela_app,
     mover_mouse_real,
     obter_janela_real_usuario,
     obter_mapa_som_atual,
@@ -50,13 +52,14 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "inspecionar_janela_ativa",
-            "description": "Inspeciona a janela REAL do usuário (ignorando o HUD do Jarvis) com UIA/DOM e desenha caixas Set-of-Mark [1]..[N] na screenshot.",
+            "description": "Inspeciona a janela REAL do usuário (ignorando Jarvis e YasbBar; aceita app_alvo como 'WhatsApp' ou 'Firefox') com UIA/DOM e Set-of-Mark [1]..[N].",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "incluir_screenshot": {"type": "boolean", "default": True},
                     "set_of_mark": {"type": "boolean", "default": True},
-                    "use_dom": {"type": "boolean", "description": "Foca apenas no conteúdo DOM de navegadores.", "default": False},
+                    "use_dom": {"type": "boolean", "default": False},
+                    "app_alvo": {"type": "string", "description": "Opcional: foca diretamente o app mencionado (ex: 'WhatsApp', 'Firefox').", "default": ""},
                 },
             },
         },
@@ -113,11 +116,11 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "controlar_navegador",
-            "description": "Lê abas/páginas, clica em links ou preenche formulários no navegador aberto via CDP (porta 9222) ou UIA DOM Mode.",
+            "description": "Controla o Mozilla Firefox do usuário (UIA Accessibility + Set-of-Mark ou Marionette 2828): ler página, abrir URL, pesquisar na página, clicar links, preencher ou alternar abas.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "acao": {"type": "string", "enum": ["listar_abas", "ler_pagina", "clicar_link", "preencher"], "default": "ler_pagina"},
+                    "acao": {"type": "string", "enum": ["ler_pagina", "abrir_url", "pesquisar_pagina", "clicar_link", "preencher", "proxima_aba", "aba_anterior", "ir_aba", "listar_abas"], "default": "ler_pagina"},
                     "alvo": {"type": "string", "default": ""},
                     "texto": {"type": "string", "default": ""},
                 },
@@ -268,13 +271,14 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gerenciar_memoria",
-            "description": "Salva ou lista memórias permanentes no SQLite.",
+            "description": "Salva, busca (SQLite FTS5 BM25) ou gerencia fatos permanentes do usuário (contatos, pastas, regras).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "acao": {"type": "string", "enum": ["salvar", "listar"]},
-                    "conteudo": {"type": "string"},
-                    "categoria": {"type": "string"},
+                    "acao": {"type": "string", "enum": ["salvar", "listar", "buscar", "salvar_fato", "listar_fatos"]},
+                    "chave": {"type": "string", "description": "Nome do fato (ex: contato Hallan Anderson, pasta Projetos) para salvar_fato."},
+                    "conteudo": {"type": "string", "description": "Valor, texto da memória ou termos de busca FTS5."},
+                    "categoria": {"type": "string", "default": "geral"},
                 },
                 "required": ["acao"],
             },
@@ -417,6 +421,7 @@ def executar_ferramenta_estruturada(nome, args=None, on_shutdown=None):
                     incluir_screenshot=bool(args.get("incluir_screenshot", True)),
                     set_of_mark=bool(args.get("set_of_mark", True)),
                     use_dom=bool(args.get("use_dom", False)),
+                    app_alvo=args.get("app_alvo") or None,
                 )
             texto = formatar_inspecao_texto(dados)
             dados["texto"] = texto
@@ -460,7 +465,7 @@ def executar_ferramenta_estruturada(nome, args=None, on_shutdown=None):
                 acao=args.get("acao", "ler_pagina"),
                 alvo=args.get("alvo", ""),
                 texto=args.get("texto", ""),
-                porta_cdp=int(args.get("porta_cdp", 9222)),
+                porta_marionette=int(args.get("porta_marionette", 2828)),
             )
             if isinstance(res, dict):
                 return resposta_estruturada(True, res.get("texto", ""), dados=res)
@@ -522,7 +527,7 @@ def executar_ferramenta_estruturada(nome, args=None, on_shutdown=None):
             return resposta_estruturada(not res.startswith(("Apenas comandos", "CLI ", "Comando inválido")), res)
 
         if nome == "gerenciar_memoria":
-            return resposta_estruturada(True, gerenciar_memoria(args.get("acao", "listar"), args.get("conteudo", ""), args.get("categoria", "geral")))
+            return resposta_estruturada(True, gerenciar_memoria(args.get("acao", "listar"), args.get("conteudo", ""), args.get("categoria", "geral"), chave=args.get("chave", "")))
 
         if nome == "status_pc":
             return resposta_estruturada(True, status_pc())
