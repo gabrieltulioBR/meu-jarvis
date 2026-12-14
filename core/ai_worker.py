@@ -247,5 +247,57 @@ def detectar_voz_vad_worker(pcm_bytes, sr=16000, threshold=0.5, reset=False, tim
     return None
 
 
+def capturar_rosto_worker(output_path, camera_index=0, timeout=10.0) -> dict:
+    """Captura 1 quadro sob demanda da webcam via OpenCV no worker 3.12 e fecha a câmera imediatamente."""
+    if not worker_disponivel():
+        return {"ok": False, "erro": "Worker Python 3.12 indisponível."}
+    try:
+        return worker_client.chamar(
+            "face_capture",
+            {"output_path": str(Path(output_path).resolve()), "camera_index": int(camera_index)},
+            timeout=timeout,
+        )
+    except Exception as exc:
+        return {"ok": False, "erro": str(exc)}
+
+
+def garantir_modelos_faciais_worker(baixar=True, timeout=60.0) -> dict:
+    """Garante YuNet + SFace ONNX em vozes/ sob demanda via worker 3.12 (com fallback offline)."""
+    if not worker_disponivel():
+        return {"ok": False, "yunet": False, "sface": False}
+    try:
+        return worker_client.chamar("face_ensure_models", {"baixar": bool(baixar)}, timeout=timeout)
+    except Exception:
+        return {"ok": False, "yunet": False, "sface": False}
+
+
+def verificar_rosto_worker(ref_path, probe_path="", probe_paths=None, tolerancia=0.62, camera_index=0, timeout=12.0) -> dict:
+    """Verifica rosto sob demanda via OpenCV no worker 3.12 (3 frames + Laplaciano + YuNet/SFace)."""
+    if not worker_disponivel():
+        return {"autorizado": False, "motivo": "Worker Python 3.12 indisponível."}
+    try:
+        return worker_client.chamar(
+            "face_verify",
+            {
+                "ref_path": str(Path(ref_path).resolve()),
+                "probe_path": str(Path(probe_path).resolve()) if probe_path else "",
+                "probe_paths": [str(Path(p).resolve()) for p in (probe_paths or []) if p],
+                "tolerancia": float(tolerancia),
+                "camera_index": int(camera_index),
+            },
+            timeout=timeout,
+        )
+    except Exception as exc:
+        return {"autorizado": False, "motivo": f"Erro no worker facial: {exc}"}
+
+
+def worker_status_resumo() -> str:
+    """Retorna estado atual do worker 3.12 sem subir o processo (0 MB RAM)."""
+    if not worker_disponivel():
+        return "indisponível"
+    proc = worker_client._proc
+    return "ativo" if (proc is not None and proc.poll() is None) else "descarregado"
+
+
 def fechar_worker():
     worker_client.fechar()

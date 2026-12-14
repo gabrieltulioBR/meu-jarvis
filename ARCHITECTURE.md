@@ -22,7 +22,8 @@ meu-jarvis/
 │   ├── mcp_client.py            # Cliente MCP (stdio e Streamable HTTP) 100% lazy (0 MB RAM quando mcp_servers=[])
 │   ├── pc_agent.py              # Facade de compatibilidade para core/tools/vision_uia e desktop
 │   ├── remote_bridge.py         # Servidor HTTP stdlib com painel mobile (/painel) protegido por Bearer Token (LAN / Tailscale)
-│   ├── vision_auth.py           # Base modular para Scanner Facial (0 MB RAM quando face_auth=false)
+│   ├── vision_auth.py           # Scanner Facial YuNet+SFace (3 frames + Laplaciano) e Protocolo de Segurança sob demanda
+│   ├── voice_auth.py            # Biometria de voz modular (MFCC NumPy + Resemblyzer opcional, 0 MB RAM quando ociosa)
 │   └── tools/
 │       ├── __init__.py          # Registro unificado, catálogo sob demanda e dispatcher estruturado
 │       ├── vision_uia.py        # Z-Order sem PID/YasbBar, UIA/DOM Mode, RapidOCR no Set-of-Mark [1]..[N], print real
@@ -58,7 +59,8 @@ Toda ferramenta invocada por `core.tools.executar_ferramenta_estruturada()` segu
 ## 4. Worker Python 3.12 Unificado, Memória FTS5 e MCP Lazy
 
 - **Worker Persistente (`.piper` Python 3.12):** `core/ai_worker_server.py` hospeda `faster-whisper` (`small`, `int8`, `cpu_threads=4`), `kokoro-onnx`, `rapidocr-onnxruntime` e `Silero VAD v6` (puro ONNX, 0 MB de PyTorch) com **lazy-loading** e **auto-unload em 60 s** (`del modelo; gc.collect()`).
-- **Memória Determinística (`core/memory.py`):** SQLite em modo `WAL` com tabelas virtuais **FTS5 (`bm25`, `porter unicode61`)** para memórias e log de eventos + tabela estruturada `fatos_usuario` (contatos, pastas, regras) injetada compactamente (~150 tokens) no prompt em todo turno.
+- **Memória Determinística (`core/memory.py`):** SQLite em modo `WAL` com tabelas virtuais **FTS5 (`bm25`, `porter unicode61`)**, extração automática segura de fatos (`extrair_fatos_automaticos`, bloqueando senhas/tokens), resumos episódicos (`episodios_resumo`) e lembretes persistentes (`lembretes`).
+- **Produtividade & Biometria sob Demanda:** `diagnosticar_sistema`, `gerenciar_clipboard` (sanitizado), `nota_rapida`, `agendar_lembrete`, `analisar_tela_atual`, `gerenciar_biometria_voz` e `protocolo_seguranca_facial`.
 - **Cliente MCP (`core/mcp_client.py`):** baseado em `modelcontextprotocol/python-sdk` (`mcp`), suporta transporte `stdio` e `Streamable HTTP` sob demanda, mantendo **0 MB de RAM** enquanto `"mcp_servers": []` em `preferencias.json`.
 - **Navegador Principal (`Mozilla Firefox`) & Painel Remoto (`GET /painel`):** controle nativo do Firefox aberto (UIA/DOM + Marionette `2828`) sem Chromium duplicado; acesso remoto protegido por `JARVIS_REMOTE_TOKEN`.
 

@@ -14,3 +14,7 @@ backup-*/
 jarvis_memory.db
 jarvis_memory.db-*
 jarvis_print*.png
+notas_jarvis.md
+vozes/face_*.onnx
+vozes/owner_face.jpg
+vozes/owner_voice.json

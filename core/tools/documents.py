@@ -158,6 +158,59 @@ def gerar_pdf_fpdf(titulo, conteudo, caminho, abnt=True):
     pdf.output(caminho)
 
 
+
+
+_PADRAO_SEGREDO_CLIP = re.compile(
+    r"(?:gsk_[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{15,}|nvapi-[A-Za-z0-9_\-]{10,}|"
+    r"sk-or-v1-[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{16,}|(?<=Bearer\s)[A-Za-z0-9._\-]{12,})"
+)
+NOTAS_PATH = Path(__file__).resolve().parents[2] / "notas_jarvis.md"
+
+
+def _sanitizar_clip(texto):
+    return _PADRAO_SEGREDO_CLIP.sub("[REDACTED]", str(texto or ""))
+
+
+def gerenciar_clipboard(acao="ler", texto=""):
+    """Lê a área de transferência (sanitizando chaves/tokens) ou copia texto para o clipboard."""
+    import pyperclip
+
+    acao_norm = str(acao or "ler").strip().lower()
+    if acao_norm == "copiar":
+        txt = str(texto or "")
+        if not txt:
+            return "Nenhum texto informado para copiar."
+        pyperclip.copy(txt)
+        return "Texto copiado para a área de transferência."
+    bruto = str(pyperclip.paste() or "").strip()
+    if not bruto:
+        return "A área de transferência está vazia."
+    limpo = _sanitizar_clip(bruto)
+    return limpo[:3000] + ("..." if len(limpo) > 3000 else "")
+
+
+def nota_rapida(acao="salvar", texto="", titulo="", caminho_notas=None):
+    """Salva ou consulta notas rápidas em notas_jarvis.md (sanitizando segredos)."""
+    from datetime import datetime
+
+    arq = Path(caminho_notas) if caminho_notas else NOTAS_PATH
+    acao_norm = str(acao or "salvar").strip().lower()
+    if acao_norm in ("listar", "ler"):
+        if not arq.is_file():
+            return "Nenhuma nota rápida salva ainda."
+        conteudo = arq.read_text("utf-8", errors="ignore").strip()
+        return conteudo[-2500:] if conteudo else "Nenhuma nota rápida salva ainda."
+
+    txt = _sanitizar_clip(str(texto or "").strip())
+    if not txt:
+        return "Informe o conteúdo da nota rápida."
+    cab = f"### {datetime.now():%d/%m/%Y %H:%M}" + (f" — {titulo.strip()}" if titulo else "")
+    bloco = f"{cab}\n{txt}\n\n"
+    with arq.open("a", encoding="utf-8") as f:
+        f.write(bloco)
+    return f"Nota rápida salva em {arq.name}."
+
+
 def criar_pdf(titulo, conteudo, nome_arquivo="documento.pdf", local="desktop", abnt=True, abrir=True):
     nome_arq = (nome_arquivo or "documento.pdf").strip()
     if not nome_arq.lower().endswith(".pdf"):

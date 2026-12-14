@@ -66,6 +66,29 @@ def init_db():
             USING fts5(origem, texto, criado_em UNINDEXED, tokenize='porter unicode61')
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS episodios_resumo (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                data_dia TEXT NOT NULL,
+                resumo TEXT NOT NULL,
+                topicos TEXT NOT NULL DEFAULT '',
+                criado_em TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lembretes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                texto TEXT NOT NULL,
+                dispara_em_ts REAL NOT NULL,
+                horario_str TEXT NOT NULL,
+                disparado INTEGER NOT NULL DEFAULT 0,
+                criado_em TEXT NOT NULL
+            )
+            """
+        )
         # Backfill automático se houver memórias antigas ainda não indexadas no FTS5
         qtd_mem = conn.execute("SELECT COUNT(*) FROM memorias").fetchone()[0]
         qtd_fts = conn.execute("SELECT COUNT(*) FROM memorias_fts").fetchone()[0]
@@ -209,7 +232,129 @@ def listar_memorias(limite=20):
     return "\n".join(f"- [{cat}] {txt} ({dt})" for cat, txt, dt in rows)
 
 
-def resumo_para_prompt(consulta="", max_chars=750):
+
+
+_BLOQUEIO_SEGREDOS_MEM = re.compile(
+    r"\b(senha|password|passphrase|token|api[\s_-]?key|chave\s+de\s+api|chave\s+secreta|secret|pin\b|cvv|cart[aã]o\s+de\s+cr[eé]dito)\b"
+    r"|gsk_[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{12,}|nvapi-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{12,}|Bearer\s+[A-Za-z0-9._\-]{10,}",
+    re.I,
+)
+
+
+def contem_segredo_sensivel(texto) -> bool:
+    return bool(_BLOQUEIO_SEGREDOS_MEM.search(str(texto or "")))
+
+
+def extrair_fatos_automaticos(texto_usuario) -> list[dict]:
+    """Extrai fatos permanentes úteis (contatos, pastas, preferências) por regras PT-BR sem gastar LLM; bloqueia segredos."""
+    bruto = " ".join(str(texto_usuario or "").split()).strip()
+    if len(bruto) < 8 or contem_segredo_sensivel(bruto):
+        return []
+
+    salvos = []
+    # 1) Contatos e relações pessoais
+    m_rel = re.search(
+        r"\b(?:[Mm]eu|[Mm]inha)\s+(amigo|amiga|m[aã]e|pai|irm[aã]o|irm[aã]|namorada|namorado|chefe|colega)\s+(?:se\s+chama\s+|é\s+)?([A-ZÀ-Ý][a-zà-ÿ]+(?:\s+[A-ZÀ-Ý][a-zà-ÿ]+)?)",
+        bruto,
+    )
+    if m_rel:
+        rel, nome = m_rel.group(1).lower(), m_rel.group(2).strip()
+        salvar_fato(nome, f"{rel} do usuário", categoria="contato")
+        salvos.append({"chave": nome, "categoria": "contato", "valor": f"{rel} do usuário"})
+
+    m_num = re.search(
+        r"\bo\s+(?:n[uú]mero|contato|whatsapp|telefone)\s+(?:de|da|do)\s+([A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+)?)\s+(?:é|e)\s+([+\d\s()\-]{8,22})",
+        bruto,
+        re.I,
+    )
+    if m_num:
+        nome, num = m_num.group(1).strip(), m_num.group(2).strip()
+        salvar_fato(f"contato {nome}", num, categoria="contato")
+        salvos.append({"chave": f"contato {nome}", "categoria": "contato", "valor": num})
+
+    # 2) Pastas e diretórios de trabalho
+    m_pasta = re.search(
+        r"\b(?:minha\s+pasta\s+(?:de\s+[\wÀ-ÿ]+\s+)?|meus\s+projetos\s+)(?:fica|ficam|est[aá]|est[aã]o)\s+em\s+([^.,;!?]{3,120})",
+        bruto,
+        re.I,
+    )
+    if m_pasta:
+        caminho = m_pasta.group(1).strip()
+        salvar_fato("pasta_trabalho", caminho, categoria="pasta")
+        salvos.append({"chave": "pasta_trabalho", "categoria": "pasta", "valor": caminho})
+
+    # 3) Preferências explícitas
+    m_pref = re.search(
+        r"\b(?:lembr[ae]\s+que\s+eu\s+(?:prefiro|gosto\s+de|uso)|eu\s+prefiro\s+(?:usar\s+)?)([^.!?]{4,120})",
+        bruto,
+        re.I,
+    )
+    if m_pref:
+        pref_val = m_pref.group(1).strip()
+        chave_pref = f"preferencia_{abs(hash(pref_val.lower())) % 10000}"
+        salvar_fato(chave_pref, pref_val, categoria="preferencia")
+        salvos.append({"chave": chave_pref, "categoria": "preferencia", "valor": pref_val})
+
+    return salvos
+
+
+def registrar_episodio(resumo, topicos=""):
+    """Consolida um resumo episódico de sessão/atividade no SQLite WAL."""
+    txt = str(resumo or "").strip()
+    if not txt or contem_segredo_sensivel(txt):
+        return False
+    init_db()
+    agora = datetime.now()
+    with _conectar() as conn:
+        conn.execute(
+            "INSERT INTO episodios_resumo (data_dia, resumo, topicos, criado_em) VALUES (?, ?, ?, ?)",
+            (agora.strftime("%d/%m/%Y"), txt[:500], str(topicos or "")[:200], agora.strftime("%d/%m/%Y %H:%M")),
+        )
+    return True
+
+
+def listar_episodios_recentes(limite=3):
+    init_db()
+    with _conectar() as conn:
+        return conn.execute(
+            "SELECT data_dia, resumo, criado_em FROM episodios_resumo ORDER BY id DESC LIMIT ?",
+            (int(limite),),
+        ).fetchall()
+
+
+def criar_lembrete_db(texto, dispara_em_ts, horario_str):
+    init_db()
+    agora = datetime.now().strftime("%d/%m/%Y %H:%M")
+    with _conectar() as conn:
+        cur = conn.execute(
+            "INSERT INTO lembretes (texto, dispara_em_ts, horario_str, disparado, criado_em) VALUES (?, ?, ?, 0, ?)",
+            (str(texto).strip()[:300], float(dispara_em_ts), str(horario_str), agora),
+        )
+        return int(cur.lastrowid)
+
+
+def listar_lembretes_pendentes():
+    init_db()
+    with _conectar() as conn:
+        return conn.execute(
+            "SELECT id, texto, dispara_em_ts, horario_str FROM lembretes WHERE disparado = 0 ORDER BY dispara_em_ts ASC"
+        ).fetchall()
+
+
+def consumir_lembretes_vencidos(agora_ts):
+    init_db()
+    with _conectar() as conn:
+        vencidos = conn.execute(
+            "SELECT id, texto, horario_str FROM lembretes WHERE disparado = 0 AND dispara_em_ts <= ? ORDER BY dispara_em_ts ASC",
+            (float(agora_ts),),
+        ).fetchall()
+        if vencidos:
+            ids = [(r[0],) for r in vencidos]
+            conn.executemany("UPDATE lembretes SET disparado = 1 WHERE id = ?", ids)
+        return vencidos
+
+
+def resumo_para_prompt(consulta="", max_chars=900):
     """Injeta fatos permanentes + memórias relevantes via FTS5 de forma compacta (~150 tokens)."""
     init_db()
     blocos = []
@@ -245,6 +390,13 @@ def resumo_para_prompt(consulta="", max_chars=750):
 
         if relevantes:
             blocos.append("MEMÓRIAS RECENTES/RELEVANTES: " + " | ".join(relevantes))
+
+        episodios = conn.execute(
+            "SELECT data_dia, resumo FROM episodios_resumo ORDER BY id DESC LIMIT 2"
+        ).fetchall()
+        if episodios:
+            ep_txt = " | ".join(f"[{d}] {r[:110]}" for d, r in episodios)
+            blocos.append(f"SESSÕES RECENTES: {ep_txt}")
 
     if not blocos:
         return ""

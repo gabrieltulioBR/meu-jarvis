@@ -21,6 +21,8 @@
   const chatFeed = document.getElementById("chatFeed");
   const miniLabel = document.getElementById("miniLabel");
   const voiceNameLabel = document.getElementById("voiceNameLabel");
+  const routeBadge = document.getElementById("routeBadge");
+  const workerBadge = document.getElementById("workerBadge");
   const settingsDrawer = document.getElementById("settingsDrawer");
   const hudPanel = document.getElementById("hudPanel");
 
@@ -112,10 +114,23 @@
     }
   };
 
+  window.rotaIA = function(rota) {
+    if (routeBadge && rota) {
+      routeBadge.textContent = String(rota);
+    }
+  };
+
+  window.workerStatus = function(status) {
+    if (workerBadge && status) {
+      workerBadge.textContent = String(status);
+    }
+  };
+
   window.conectividade = function(status) {
     const modoRede = status === "offline" ? "offline" : "online";
     body.dataset.rede = modoRede;
     if (modoRede === "offline") {
+      window.rotaIA("Offline");
       window.aviso("Modo offline ativo");
     } else if (avisoBadge.textContent === "Modo offline ativo") {
       window.aviso("");
@@ -133,11 +148,30 @@
       badge.className = "meta-badge";
       badge.textContent = "J.A.R.V.I.S.";
       meta.appendChild(badge);
+      if (origem) {
+        const rBadge = document.createElement("span");
+        rBadge.className = "meta-route";
+        rBadge.textContent = String(origem);
+        meta.appendChild(rBadge);
+      }
       if (ms !== null && ms !== undefined) {
         const tempo = document.createElement("span");
         tempo.textContent = `${(Number(ms) / 1000).toFixed(1)}s`;
         meta.appendChild(tempo);
       }
+      const btnCopy = document.createElement("button");
+      btnCopy.type = "button";
+      btnCopy.className = "msg-copy-btn";
+      btnCopy.textContent = "Copiar";
+      btnCopy.title = "Copiar resposta";
+      btnCopy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(texto || "");
+          btnCopy.textContent = "Copiado";
+          setTimeout(() => { btnCopy.textContent = "Copiar"; }, 1400);
+        } catch (_) {}
+      };
+      meta.appendChild(btnCopy);
       item.appendChild(meta);
     }
 
@@ -222,12 +256,20 @@
       document.getElementById("chkWake").checked = Boolean(cfg.wake);
       document.getElementById("chkLocalStt").checked = Boolean(cfg.local_stt);
       document.getElementById("lblLocalStt").style.display = cfg.whisper ? "flex" : "none";
+      if (cfg.worker_status) window.workerStatus(cfg.worker_status);
     }
     settingsDrawer.hidden = false;
   };
 
   window.testarVozPreview = async function() {
     if (api() && typeof api().testar_voz === "function") await api().testar_voz();
+  };
+
+  window.acaoBiometria = async function(tipo) {
+    settingsDrawer.hidden = true;
+    if (api() && typeof api().acao_rapida_biometria === "function") {
+      await api().acao_rapida_biometria(tipo);
+    }
   };
 
   window.salvarConfiguracoes = async function() {
@@ -277,6 +319,7 @@
       body.classList.remove("motion-vivo", "motion-suave", "motion-parado");
       body.classList.add(`motion-${movimentoAtual}`);
       if (window.__jarvisOrbController) window.__jarvisOrbController.setMovimento(movimentoAtual);
+      if (cfg.worker_status) window.workerStatus(cfg.worker_status);
       syncBodyClasses();
       atualizarTextoStatus();
     }

@@ -905,6 +905,34 @@ def interagir_elemento_ui(nome_ou_tipo, acao="clicar", texto="", pressionar_ente
         )
 
 
+def analisar_tela_atual(foco="tela", incluir_ocr=True):
+    """Captura direta da tela atual (mss + UIA + RapidOCR) com screenshot pronta para análise multimodal limpa."""
+    if str(foco or "").strip().lower() in ("janela", "ativa", "app"):
+        dados = inspecionar_janela_ativa(incluir_screenshot=True, set_of_mark=True)
+        dados["texto"] = formatar_inspecao_texto(dados)
+        return dados
+    img = _capturar_imagem(regiao=None)
+    info = obter_janela_real_usuario()
+    ocr_itens = extrair_texto_ocr(img, offset_x=0, offset_y=0) if incluir_ocr else []
+    img_anot, mapa = anotar_set_of_mark(img, ocr_itens[:40], offset_x=0, offset_y=0) if ocr_itens else (img, {})
+    if mapa:
+        definir_mapa_som(mapa, {"janela": info.get("titulo", "Tela"), "processo": info.get("processo", ""), "retangulo": [0, 0, img.width, img.height]})
+    trechos = ", ".join(it.get("nome", "")[:40] for it in ocr_itens[:15] if it.get("nome"))
+    resumo = f"Tela capturada ({img.width}x{img.height}). Janela em foco: '{info.get('titulo') or 'Área de Trabalho'}'."
+    if trechos:
+        resumo += f" Textos visíveis: {trechos}"
+    return {
+        "janela": info.get("titulo") or "Área de Trabalho",
+        "processo": info.get("processo") or "",
+        "largura": img.width,
+        "altura": img.height,
+        "elementos": ocr_itens[:40],
+        "mapa_som": mapa,
+        "screenshot_b64": _imagem_para_b64(img_anot, largura_max=1024),
+        "texto": resumo,
+    }
+
+
 def obter_print_tela(salvar_arquivo=True, anotar_elementos=False, nome_arquivo=None):
     """Captura print real da tela (invisível ao HUD), opcionalmente com Set-of-Mark, e salva em PNG."""
     mapa_som = {}

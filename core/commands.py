@@ -41,6 +41,14 @@ def direto(texto, executar):
         return executar("tirar_print", {})
     if t in ("abrir teclado virtual", "abra o teclado virtual", "teclado virtual", "teclado na tela"):
         return executar("abrir_teclado_virtual", {})
+    if t in ("teste de voz", "testar voz", "testar minha voz", "testar reconhecimento de voz", "verificar minha voz"):
+        return executar("gerenciar_biometria_voz", {"acao": "testar"})
+    if t in ("cadastrar minha voz", "registrar minha voz", "gravar minha voz"):
+        return executar("gerenciar_biometria_voz", {"acao": "cadastrar"})
+    if t in ("protocolo de seguranca", "iniciar protocolo de seguranca", "ativar protocolo de seguranca", "verificacao facial", "verificar meu rosto"):
+        return executar("protocolo_seguranca_facial", {"acao": "verificar"})
+    if t in ("cadastrar meu rosto", "registrar meu rosto", "salvar meu rosto"):
+        return executar("protocolo_seguranca_facial", {"acao": "cadastrar"})
     if t in ("desligar jarvis", "fechar jarvis", "encerrar jarvis", "desligue jarvis", "encerrar assistente"):
         executar("desligar_jarvis", {})
         return "Desligando."

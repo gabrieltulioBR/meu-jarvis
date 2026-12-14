@@ -1022,6 +1022,194 @@ class Teste(unittest.TestCase):
         self.assertEqual(txt, "oi jarvis")
         mock_offline.assert_not_called()
 
+    def test_visao_direta_tela_biometria_voz_e_protocolo_facial(self):
+        import numpy as np
+        from core.ai_worker import AIWorkerClient
+        from core.tools import analisar_tela_atual
+        from core.vision_auth import executar_protocolo_seguranca
+        from core.voice_auth import (
+            MENSAGEM_TESTE_OK,
+            cadastrar_voz_dono,
+            executar_teste_voz,
+            extrair_assinatura_voz,
+            similaridade_voz,
+            verificar_pcm_dono,
+            voice_auth_ativo,
+        )
+
+        # 1) Visão direta da tela + gatilho natural "veja o que está na minha tela"
+        self.assertTrue(Cerebro._precisa_contexto_tela("veja o que está na minha tela"))
+        self.assertTrue(Cerebro._precisa_contexto_tela("analise a minha tela"))
+        with patch("core.tools.vision_uia._capturar_imagem", return_value=Image.new("RGB", (640, 360), (20, 30, 40))),              patch("core.tools.vision_uia.obter_janela_real_usuario", return_value={"titulo": "VS Code", "processo": "Code.exe"}),              patch("core.tools.vision_uia.extrair_texto_ocr", return_value=[{"tipo": "OCRText", "nome": "main.py", "x": 100, "y": 50, "bbox": [70, 40, 130, 60]}]):
+            tela = analisar_tela_atual(foco="tela")
+        self.assertIn("VS Code", tela["texto"])
+        self.assertIn("main.py", tela["texto"])
+        self.assertIn("screenshot_b64", tela)
+
+        # 2) Verificação de voz (MFCC NumPy): cadastro, teste de voz, silêncio e fallback seguro
+        self.assertFalse(voice_auth_ativo())
+        sr = 16000
+        t = np.linspace(0, 1.5, int(sr * 1.5), endpoint=False, dtype=np.float32)
+        # Simula voz do dono (formantes em 140Hz + 420Hz + 840Hz) vs voz diferente (300Hz + 1500Hz + 3200Hz)
+        voz_dono = (0.35 * np.sin(2 * np.pi * 140 * t) + 0.25 * np.sin(2 * np.pi * 420 * t) + 0.15 * np.sin(2 * np.pi * 840 * t))
+        voz_dono_2 = (0.33 * np.sin(2 * np.pi * 142 * t) + 0.24 * np.sin(2 * np.pi * 418 * t) + 0.14 * np.sin(2 * np.pi * 845 * t))
+        voz_outro = (0.35 * np.sin(2 * np.pi * 310 * t) + 0.25 * np.sin(2 * np.pi * 1650 * t) + 0.20 * np.sin(2 * np.pi * 3400 * t))
+        pcm_dono = (voz_dono * 28000).astype(np.int16).tobytes()
+        pcm_dono_2 = (voz_dono_2 * 28000).astype(np.int16).tobytes()
+        pcm_outro = (voz_outro * 28000).astype(np.int16).tobytes()
+
+        self.assertFalse(extrair_assinatura_voz(b"\x00\x00" * 8000)["ok"])
+        emb1 = extrair_assinatura_voz(pcm_dono)
+        emb2 = extrair_assinatura_voz(pcm_dono_2)
+        emb3 = extrair_assinatura_voz(pcm_outro)
+        self.assertTrue(emb1["ok"] and emb2["ok"] and emb3["ok"])
+        self.assertGreater(similaridade_voz(emb1["embedding"], emb2["embedding"]), 0.90)
+        self.assertLess(similaridade_voz(emb1["embedding"], emb3["embedding"]), 0.85)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            perf_voz = Path(tmp) / "owner_voice.json"
+            cad = cadastrar_voz_dono(pcm_bytes=pcm_dono, profile_path=perf_voz)
+            self.assertTrue(cad["ok"])
+            self.assertEqual(cad["mensagem"], MENSAGEM_TESTE_OK)
+
+            teste_ok = executar_teste_voz(pcm_bytes=pcm_dono_2, profile_path=perf_voz)
+            self.assertTrue(teste_ok["ok"])
+            self.assertEqual(teste_ok["mensagem"], MENSAGEM_TESTE_OK)
+
+            # Fallback seguro quando áudio é muito curto e modo passivo
+            fb = verificar_pcm_dono(b"\x00\x00" * 200, profile_path=perf_voz, forcar=False)
+            self.assertTrue(fb["autorizado"])
+
+        # Atalhos diretos em core/commands.py
+        ex_mock = Mock(return_value="ok")
+        direto("teste de voz", ex_mock)
+        ex_mock.assert_any_call("gerenciar_biometria_voz", {"acao": "testar"})
+        direto("iniciar protocolo de segurança", ex_mock)
+        ex_mock.assert_any_call("protocolo_seguranca_facial", {"acao": "verificar"})
+
+        # 3) Protocolo de segurança facial E2E real no worker Python 3.12 (.piper) com OpenCV 5.1
+        with tempfile.TemporaryDirectory() as tmp:
+            ref_img = Path(tmp) / "owner_face.jpg"
+            probe_igual = Path(tmp) / "probe_ok.jpg"
+            probe_diff = Path(tmp) / "probe_diff.jpg"
+
+            # Cria retrato sintético estruturado para validar o pipeline real OpenCV do worker
+            base_arr = np.zeros((240, 320, 3), dtype=np.uint8)
+            base_arr[40:200, 80:240] = (180, 150, 130)
+            base_arr[85:105, 115:145] = (30, 30, 30)
+            base_arr[85:105, 175:205] = (30, 30, 30)
+            base_arr[145:165, 130:190] = (120, 60, 60)
+            Image.fromarray(base_arr, mode="RGB").save(ref_img, format="JPEG")
+            Image.fromarray(base_arr, mode="RGB").save(probe_igual, format="JPEG")
+
+            diff_arr = np.full((240, 320, 3), (10, 200, 40), dtype=np.uint8)
+            diff_arr[20:220, 20:60] = (240, 20, 220)
+            Image.fromarray(diff_arr, mode="RGB").save(probe_diff, format="JPEG")
+
+            status_evts = []
+            res_ok = executar_protocolo_seguranca(
+                on_status=status_evts.append, ref_path=ref_img, probe_path=probe_igual
+            )
+            self.assertTrue(res_ok["autorizado"])
+            self.assertIn("Identidade confirmada", res_ok["mensagem"])
+            self.assertGreaterEqual(len(status_evts), 2)
+
+            res_no = executar_protocolo_seguranca(ref_path=ref_img, probe_path=probe_diff)
+            self.assertFalse(res_no["autorizado"])
+            self.assertIn("bloqueado", res_no["mensagem"])
+
+    def test_frentes_memoria_episodica_json_repair_produtividade_e_multiframe_facial(self):
+        import numpy as np
+        import core.memory as mem
+        from core.tools.documents import gerenciar_clipboard, nota_rapida
+        from core.tools.web_system import agendar_lembrete, diagnosticar_sistema
+        from core.vision_auth import executar_protocolo_seguranca
+
+        # 1) Extração automática de fatos + bloqueio estrito de segredos + episódios
+        with tempfile.TemporaryDirectory() as tmp:
+            db_tmp = os.path.join(tmp, "frentes_mem.db")
+            with patch.object(mem, "DB_PATH", db_tmp):
+                fatos_ok = mem.extrair_fatos_automaticos(r"Meu amigo Hallan Anderson me ajudou; minha pasta de trabalho fica em C:\Projetos")
+                self.assertGreaterEqual(len(fatos_ok), 2)
+                fatos_pref = mem.extrair_fatos_automaticos("Lembre que eu prefiro respostas bem objetivas")
+                self.assertEqual(len(fatos_pref), 1)
+
+                # NUNCA salva senhas, tokens ou chaves de API!
+                self.assertEqual(mem.extrair_fatos_automaticos("Lembre que minha senha do banco é 998877"), [])
+                self.assertEqual(mem.extrair_fatos_automaticos("Meu token é gsk_abc1234567890xyz"), [])
+
+                self.assertTrue(mem.registrar_episodio("Criou PDF ABNT e diagnosticou RAM do PC", topicos="PDF,PC"))
+                bloco = mem.resumo_para_prompt(consulta="Hallan projetos")
+                self.assertIn("Hallan Anderson", bloco)
+                self.assertIn("SESSÕES RECENTES", bloco)
+
+                # Lembrete persistido no SQLite e disparo ao vencer
+                r_lemb = agendar_lembrete(acao="criar", texto="Tirar o café", minutos=1)
+                self.assertIn("Lembrete agendado", r_lemb)
+                self.assertIn("Tirar o café", agendar_lembrete(acao="listar"))
+                venc = mem.consumir_lembretes_vencidos(time.time() + 120)
+                self.assertEqual(len(venc), 1)
+                self.assertEqual(venc[0][1], "Tirar o café")
+
+        # 2) Reparo local de JSON malformado no Cerebro + parada antecipada por ambiguidade
+        self.assertEqual(Cerebro._reparar_json_argumentos('```json\n{"titulo": "Firefox",}\n```'), {"titulo": "Firefox"})
+        self.assertEqual(Cerebro._reparar_json_argumentos('{"contato": "Dayane", "mensagem": "Oi"'), {"contato": "Dayane", "mensagem": "Oi"})
+        self.assertEqual(Cerebro._reparar_json_argumentos("{'acao': 'ler'}"), {"acao": "ler"})
+        self.assertTrue(Cerebro._deve_parar_por_confirmacao("Encontrei mais de um contato parecido (Ana Silva, Ana Souza)."))
+
+        # 3) diagnosticar_sistema, clipboard sanitizado e nota_rapida
+        diag = diagnosticar_sistema()
+        self.assertIn("CPU em", diag)
+        self.assertIn("RAM em", diag)
+        self.assertIn("worker Python 3.12", diag)
+
+        with patch("pyperclip.paste", return_value="Chave secreta gsk_1234567890abcdef e texto normal"):
+            clip = gerenciar_clipboard("ler")
+        self.assertNotIn("gsk_1234567890abcdef", clip)
+        self.assertIn("[REDACTED]", clip)
+        self.assertIn("texto normal", clip)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arq_notas = Path(tmp) / "notas_jarvis.md"
+            self.assertIn("Nota rápida salva", nota_rapida("salvar", "Reunião às 15h", titulo="Agenda", caminho_notas=arq_notas))
+            self.assertIn("Reunião às 15h", nota_rapida("listar", caminho_notas=arq_notas))
+
+        # 4) Multi-frame face_verify no worker 3.12: rejeita câmera tampada/escura e aceita 3 frames nítidos com variação sutil
+        with tempfile.TemporaryDirectory() as tmp:
+            ref_img = Path(tmp) / "ref.jpg"
+            f1 = Path(tmp) / "f1.jpg"
+            f2 = Path(tmp) / "f2.jpg"
+            f3 = Path(tmp) / "f3.jpg"
+            escuro = Path(tmp) / "escuro.jpg"
+
+            base = np.zeros((240, 320, 3), dtype=np.uint8)
+            base[40:200, 80:240] = (180, 150, 130)
+            base[85:105, 115:145] = (30, 30, 30)
+            base[85:105, 175:205] = (30, 30, 30)
+            base[145:165, 130:190] = (120, 60, 60)
+            Image.fromarray(base, mode="RGB").save(ref_img, format="JPEG")
+            Image.fromarray(base, mode="RGB").save(f1, format="JPEG")
+            base2 = np.clip(base.astype(np.int16) + 2, 0, 255).astype(np.uint8)
+            base3 = np.clip(base.astype(np.int16) - 2, 0, 255).astype(np.uint8)
+            Image.fromarray(base2, mode="RGB").save(f2, format="JPEG")
+            Image.fromarray(base3, mode="RGB").save(f3, format="JPEG")
+            Image.fromarray(np.full((240, 320, 3), 4, dtype=np.uint8), mode="RGB").save(escuro, format="JPEG")
+
+            res_multi_ok = executar_protocolo_seguranca(ref_path=ref_img, probe_paths=[f1, f2, f3])
+            self.assertTrue(res_multi_ok["autorizado"])
+
+            res_escuro = executar_protocolo_seguranca(ref_path=ref_img, probe_paths=[escuro, escuro, escuro])
+            self.assertFalse(res_escuro["autorizado"])
+            self.assertIn("tampada", res_escuro["mensagem"].lower())
+
+        # 5) Badges na API (worker_status e acao_rapida_biometria)
+        api = JarvisAPI()
+        cfg = api.configuracao()
+        self.assertIn("worker_status", cfg)
+        self.assertFalse(api.acao_rapida_biometria("invalida"))
+
+
+
 
 
 

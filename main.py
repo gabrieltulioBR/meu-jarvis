@@ -19,7 +19,7 @@ load_dotenv(ROOT / ".env")
 from core.commands import direto
 from core.connectivity import esta_online, iniciar_monitor, parar_monitor, reportar_falha_rede, reportar_sucesso_rede, status_rede
 from core.hud import JanelaFlutuante, TAMANHOS, TOPO
-from core.memory import registrar_evento, resumo_para_prompt
+from core.memory import consumir_lembretes_vencidos, extrair_fatos_automaticos, registrar_episodio, registrar_evento, resumo_para_prompt
 from core.speech import (
     PREVIEW,
     PYTHON,
@@ -38,7 +38,8 @@ _GATILHOS_CONTEXTO_TELA = re.compile(
     r"mand[ae]\s+p(?:a)?ra\s+el[ea]|envi[ae]\s+p(?:a)?ra\s+el[ea]|"
     r"clic[ae]\s+a[ií]|clic[ae]\s+ali|clic[ae]\s+nisso|"
     r"olh[ae]\s+na\s+tela|vej[ae]\s+na\s+tela|v[eê]\s+na\s+tela|"
-    r"o\s+que\s+(?:tem|est[aá]|t[aá])\s+na\s+tela|"
+    r"o\s+que\s+(?:tem|est[aá]|t[aá])\s+na\s+(?:minha\s+)?tela|"
+    r"(?:olh[ae]|vej[ae]|v[eê]|analis[ae]|descrev[ae])\s+(?:a\s+)?minha\s+tela|"
     r"fech[ae]\s+isso|apag[ae]\s+isso|l[eê](?:ia)?\s+isso|"
     r"nesse\s+bot[aã]o|nessa\s+janela|aqui\s+na\s+tela|"
     r"na\s+tela|nessa\s+aba|nessa\s+p[aá]gina|no\s+navegador|esse\s+link|esse\s+bot[aã]o"
@@ -100,7 +101,7 @@ def prompt(consulta=""):
 
 
 class Cerebro:
-    MAX_PASSOS_AGENTE = 6
+    MAX_PASSOS_AGENTE = 5
     MAX_ACOES_ESPECULATIVAS = 4
     _PROVEDORES_PADRAO = {
         "Groq": {
@@ -296,6 +297,55 @@ class Cerebro:
             self._latencia_ms[nome] = float(latencia_ms) if ant is None else (ant * 0.65 + float(latencia_ms) * 0.35)
 
     @staticmethod
+    def _reparar_json_argumentos(bruto) -> dict:
+        """Repara localmente JSON malformado de tool-calls antes de desperdiçar outra chamada ao LLM."""
+        if isinstance(bruto, dict):
+            return bruto
+        txt = str(bruto or "").strip()
+        if not txt:
+            return {}
+        try:
+            parsed = json.loads(txt)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            pass
+        # Remove cercas markdown ```json ... ```
+        limpo = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.I | re.S).strip()
+        inicio = limpo.find("{")
+        if inicio >= 0:
+            limpo = limpo[inicio:]
+        # Fecha chaves faltantes e remove vírgulas pendentes antes de } ou ]
+        limpo = re.sub(r",\s*([}\]])", r"\1", limpo)
+        if limpo.count("{") > limpo.count("}"):
+            limpo += "}" * (limpo.count("{") - limpo.count("}"))
+        try:
+            parsed = json.loads(limpo)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            pass
+        # Fallback seguro para dict Python com aspas simples (ast.literal_eval)
+        try:
+            import ast
+
+            val = ast.literal_eval(limpo)
+            return val if isinstance(val, dict) else {}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _deve_parar_por_confirmacao(texto_res) -> bool:
+        low = str(texto_res or "").lower()
+        return any(
+            m in low
+            for m in (
+                "mais de um contato parecido",
+                "diga qual deles",
+                "protocolo de segurança bloqueado",
+                "operação cancelada.",
+            )
+        )
+
+    @staticmethod
     def _acao_especulativa_falhou(texto_res, bruto):
         if isinstance(bruto, dict) and bruto.get("ok") is False:
             return True
@@ -446,6 +496,9 @@ class Cerebro:
             "focar_janela",
             "controlar_mouse",
             "gerenciar_memoria",
+            "diagnosticar_sistema",
+            "nota_rapida",
+            "agendar_lembrete",
         }
 
         online_agora = esta_online()
@@ -512,10 +565,7 @@ class Cerebro:
                     chamadas = msg.tool_calls[: self.MAX_ACOES_ESPECULATIVAS]
                     pedidos = []
                     for c in chamadas:
-                        try:
-                            valores = json.loads(c.function.arguments or "{}")
-                        except ValueError:
-                            valores = {}
+                        valores = self._reparar_json_argumentos(c.function.arguments)
                         pedidos.append((c.function.name, valores))
 
                     conversa.append(
@@ -562,8 +612,8 @@ class Cerebro:
                             ultima_imagem = img_b64
                         if f == "desligar_jarvis":
                             return "Desligando.", "PC"
-                        if texto_res == "Operação cancelada.":
-                            return texto_res, "PC"
+                        if self._deve_parar_por_confirmacao(texto_res):
+                            return self._deduplicar_texto(texto_res), "PC"
                         conversa.append(
                             {"role": "tool", "tool_call_id": c.id, "content": texto_res[:4000]}
                         )
@@ -624,6 +674,7 @@ class JarvisAPI:
         self._modo_autonomo = True
         self._modo_admin = False
         self._face_auth = False
+        self._voice_auth = False
         self._acesso_remoto = False
         self._mcp_servers = []
         self._remote_bridge = None
@@ -652,6 +703,8 @@ class JarvisAPI:
                 self._modo_admin = bool(pref.get("modo_admin"))
             if "face_auth" in pref:
                 self._face_auth = bool(pref.get("face_auth"))
+            if "voice_auth" in pref:
+                self._voice_auth = bool(pref.get("voice_auth"))
             if "acesso_remoto" in pref:
                 self._acesso_remoto = bool(pref.get("acesso_remoto"))
             if isinstance(pref.get("mcp_servers"), list):
@@ -719,12 +772,14 @@ class JarvisAPI:
             modo_autonomo=self._modo_autonomo,
             modo_admin=self._modo_admin,
             face_auth=self._face_auth,
+            voice_auth=self._voice_auth,
             acesso_remoto=self._acesso_remoto,
             conectividade=status_rede(),
             motor_voz=self._voice.motor_ativo,
+            worker_status=self._obter_worker_status(),
         )
 
-    def configurar(self, voz, wake, local_stt, movimento="vivo", modo_autonomo=None, modo_admin=None, face_auth=None, acesso_remoto=None):
+    def configurar(self, voz, wake, local_stt, movimento="vivo", modo_autonomo=None, modo_admin=None, face_auth=None, acesso_remoto=None, voice_auth=None):
         if voz not in self._modos() or movimento not in ("vivo", "suave", "parado"):
             return False
         if voz != self._voice.modo:
@@ -745,6 +800,8 @@ class JarvisAPI:
             self._modo_admin = bool(modo_admin)
         if face_auth is not None:
             self._face_auth = bool(face_auth)
+        if voice_auth is not None:
+            self._voice_auth = bool(voice_auth)
         if acesso_remoto is not None:
             self._acesso_remoto = bool(acesso_remoto)
         atual_pref = {}
@@ -763,11 +820,45 @@ class JarvisAPI:
                 modo_autonomo=self._modo_autonomo,
                 modo_admin=self._modo_admin,
                 face_auth=self._face_auth,
+                voice_auth=self._voice_auth,
                 acesso_remoto=self._acesso_remoto,
                 mcp_servers=self._mcp_servers,
             )
         )
         self._prefs.write_text(json.dumps(atual_pref, ensure_ascii=False), "utf-8")
+        return True
+
+    @staticmethod
+    def _obter_worker_status():
+        try:
+            from core.ai_worker import worker_status_resumo
+
+            return worker_status_resumo()
+        except Exception:
+            return "indisponível"
+
+    def acao_rapida_biometria(self, tipo):
+        """Executa ações rápidas de 1 clique da UI (teste_voz, cadastrar_rosto, protocolo_seguranca)."""
+        mapa = {
+            "teste_voz": ("gerenciar_biometria_voz", {"acao": "testar"}),
+            "cadastrar_rosto": ("protocolo_seguranca_facial", {"acao": "cadastrar"}),
+            "protocolo_seguranca": ("protocolo_seguranca_facial", {"acao": "verificar"}),
+        }
+        item = mapa.get(str(tipo or "").strip().lower())
+        if not item:
+            return False
+        nome_f, args_f = item
+
+        def _rodar():
+            self._js("expandir")
+            res = self._ferramenta(nome_f, args_f)
+            txt = self._ia._deduplicar_texto(res if isinstance(res, str) else res.get("texto", ""))
+            self._js("aviso", "")
+            if txt:
+                self._js("mensagem", "jarvis", txt, "Segurança")
+                self._voice.falar(txt)
+
+        threading.Thread(target=_rodar, daemon=True).start()
         return True
 
     def testar_voz(self):
@@ -842,14 +933,18 @@ class JarvisAPI:
                     self._ia.historico = self._ia.historico[-12:]
             if origem != "Sem conexão":
                 try:
+                    extrair_fatos_automaticos(texto)
                     registrar_evento("user", texto)
                     registrar_evento("jarvis", resposta[:600])
+                    if len(self._ia.historico) >= 6 and (len(self._ia.historico) % 6 == 0):
+                        registrar_episodio(f"Pedido: {texto[:140]} -> {resposta[:180]}", topicos=origem)
                 except Exception:
                     pass
             if not self._voice.turno_ativo(turno_id):
                 return False
             ms = round((time.perf_counter() - inicio) * 1000)
             self._js("aviso", "")
+            self._js("rotaIA", origem)
             self._js("mensagem", "jarvis", resposta, origem, ms)
             if origem != "Sem conexão" and self._voice.turno_ativo(turno_id):
                 self._voice.falar(resposta, self.fechar if self._sair else None, turno_id=turno_id)
@@ -911,6 +1006,16 @@ class JarvisAPI:
             agora = time.monotonic()
             if agora >= proxima:
                 self._js("stats", round(psutil.cpu_percent()), round(psutil.virtual_memory().percent))
+                self._js("workerStatus", self._obter_worker_status())
+                try:
+                    for _, txt_lemb, hr_lemb in consumir_lembretes_vencidos(time.time()):
+                        aviso_l = f"Lembrete ({hr_lemb}): {txt_lemb}"
+                        self._js("aviso", aviso_l[:48])
+                        self._js("mensagem", "jarvis", aviso_l, "Lembrete")
+                        if not self._voice.falando:
+                            self._voice.falar(aviso_l)
+                except Exception:
+                    pass
                 proxima = agora + 3
             ativo = (self._voice.falando or self._voice.mic_ativo) and self._movimento != "parado"
             instante, intensidade = self._voice.nivel

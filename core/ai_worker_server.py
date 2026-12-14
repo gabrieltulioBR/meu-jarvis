@@ -287,6 +287,261 @@ class AIWorkerServer:
         self._tocar_uso("vad")
         return {"prob": prob, "fala": prob >= threshold}
 
+    _URLS_YUNET = (
+        "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2026may.onnx",
+        "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+    )
+    _URLS_SFACE = (
+        "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
+    )
+
+    @staticmethod
+    def _validar_arquivo_onnx(caminho: Path, tamanho_min_bytes: int) -> bool:
+        if not caminho.is_file():
+            return False
+        tam = caminho.stat().st_size
+        if tam < int(tamanho_min_bytes):
+            return False
+        try:
+            cab = caminho.read_bytes()[:64]
+            if cab.startswith((b"<", b"version https://git-lfs", b"{")):
+                return False
+            # Cabeçalho protobuf ONNX normalmente inicia com field 1 (ir_version, tag 0x08) ou 0x12
+            return len(cab) >= 16 and cab[0] in (0x08, 0x12, 0x1A, 0x22, 0x3A)
+        except OSError:
+            return False
+
+    def _baixar_modelo_onnx(self, urls, destino: Path, tamanho_min_bytes: int, timeout_s=25.0) -> bool:
+        import urllib.request
+
+        if self._validar_arquivo_onnx(destino, tamanho_min_bytes):
+            return True
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        tmp = destino.with_suffix(".onnx.tmp")
+        for url in urls:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "meu-jarvis/2.0"})
+                with urllib.request.urlopen(req, timeout=float(timeout_s)) as resp, tmp.open("wb") as out:
+                    while True:
+                        bloco = resp.read(65536)
+                        if not bloco:
+                            break
+                        out.write(bloco)
+                if self._validar_arquivo_onnx(tmp, tamanho_min_bytes):
+                    tmp.replace(destino)
+                    return True
+            except Exception:
+                pass
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+        return False
+
+    def _handle_face_ensure_models(self, params):
+        yunet = ROOT / "vozes" / "face_detection_yunet.onnx"
+        sface = ROOT / "vozes" / "face_recognition_sface.onnx"
+        permitir_download = bool(params.get("baixar", True))
+        ok_y = self._validar_arquivo_onnx(yunet, 100_000)
+        ok_s = self._validar_arquivo_onnx(sface, 10_000_000)
+        if permitir_download and not ok_y:
+            ok_y = self._baixar_modelo_onnx(self._URLS_YUNET, yunet, 100_000, timeout_s=15.0)
+        if permitir_download and not ok_s:
+            ok_s = self._baixar_modelo_onnx(self._URLS_SFACE, sface, 10_000_000, timeout_s=45.0)
+        return {
+            "ok": bool(ok_y and ok_s),
+            "yunet": bool(ok_y),
+            "sface": bool(ok_s),
+            "yunet_path": str(yunet),
+            "sface_path": str(sface),
+        }
+
+    @staticmethod
+    def _analisar_qualidade_quadros(quadros):
+        """Seleciona o frame mais nítido (Laplaciano) e avalia exposição e variação sutil entre 3 frames."""
+        import cv2
+        import numpy as np
+
+        if not quadros:
+            return None, {"ok": False, "aviso": "Nenhum quadro capturado."}
+        melhor = quadros[0]
+        melhor_nitidez = -1.0
+        melhor_brilho = 0.0
+        grays = []
+        for fr in quadros:
+            g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
+            grays.append(cv2.resize(g, (160, 120)).astype(np.float32))
+            nit = float(cv2.Laplacian(g, cv2.CV_64F).var())
+            bri = float(np.mean(g))
+            if nit > melhor_nitidez:
+                melhor_nitidez = nit
+                melhor_brilho = bri
+                melhor = fr
+
+        variacao = 1.0
+        if len(grays) >= 2:
+            diffs = [float(np.mean(np.abs(grays[i] - grays[i - 1]))) for i in range(1, len(grays))]
+            variacao = max(diffs) if diffs else 0.0
+
+        aviso = ""
+        if melhor_brilho < 18.0:
+            aviso = "Câmera tampada ou ambiente escuro demais."
+        elif melhor_nitidez < 8.0:
+            aviso = "Imagem muito borrada ou sem foco na câmera."
+        elif len(grays) >= 3 and variacao < 0.05:
+            aviso = "Imagem totalmente estática suspeita (sem variação entre quadros)."
+
+        return melhor, {
+            "ok": not bool(aviso),
+            "nitidez": round(melhor_nitidez, 2),
+            "brilho": round(melhor_brilho, 1),
+            "variacao": round(variacao, 3),
+            "aviso": aviso,
+        }
+
+    @staticmethod
+    def _capturar_quadros_webcam(camera_index=0, quantidade=3, intervalo_s=0.15):
+        import cv2
+
+        backend = getattr(cv2, "CAP_DSHOW", 0)
+        cap = cv2.VideoCapture(int(camera_index), backend)
+        if not cap.isOpened():
+            cap.release()
+            cap = cv2.VideoCapture(int(camera_index))
+        try:
+            if not cap.isOpened():
+                return []
+            # Aquece auto-exposição em 2 quadros descartáveis
+            for _ in range(2):
+                cap.read()
+            quadros = []
+            for idx in range(max(1, int(quantidade))):
+                ok, f = cap.read()
+                if ok and f is not None:
+                    quadros.append(f)
+                if idx < int(quantidade) - 1:
+                    time.sleep(float(intervalo_s))
+            return quadros
+        finally:
+            cap.release()
+
+    @staticmethod
+    def _capturar_quadro_webcam(camera_index=0):
+        quadros = AIWorkerServer._capturar_quadros_webcam(camera_index=camera_index, quantidade=3, intervalo_s=0.12)
+        melhor, _ = AIWorkerServer._analisar_qualidade_quadros(quadros)
+        return melhor
+
+    @staticmethod
+    def _comparar_rostos_cv2(ref_bgr, cur_bgr, tolerancia=0.62):
+        import cv2
+        import numpy as np
+
+        yunet = ROOT / "vozes" / "face_detection_yunet.onnx"
+        sface = ROOT / "vozes" / "face_recognition_sface.onnx"
+        if yunet.is_file() and sface.is_file() and hasattr(cv2, "FaceDetectorYN") and hasattr(cv2, "FaceRecognizerSF"):
+            try:
+                det = cv2.FaceDetectorYN.create(str(yunet), "", (320, 320))
+                rec = cv2.FaceRecognizerSF.create(str(sface), "")
+
+                def _emb(img):
+                    h, w = img.shape[:2]
+                    det.setInputSize((w, h))
+                    _, faces = det.detect(img)
+                    if faces is None or len(faces) == 0:
+                        return None
+                    alinhado = rec.alignCrop(img, faces[0])
+                    return rec.feature(alinhado)
+
+                e1, e2 = _emb(ref_bgr), _emb(cur_bgr)
+                if e1 is not None and e2 is not None:
+                    score = float(rec.match(e1, e2, cv2.FaceRecognizerSF_FR_COSINE))
+                    return {"autorizado": score >= 0.363, "score": round(score, 3), "engine": "opencv_sface"}
+            except Exception:
+                pass
+
+        # Comparação multi-recurso leve (recorte central do retrato + gradiente estrutural + histograma HSV)
+        def _recorte_retrato(img):
+            h, w = img.shape[:2]
+            y1, y2 = int(h * 0.12), int(h * 0.88)
+            x1, x2 = int(w * 0.20), int(w * 0.80)
+            crop = img[y1:y2, x1:x2] if (y2 > y1 and x2 > x1) else img
+            return cv2.resize(crop, (160, 160))
+
+        r_crop = _recorte_retrato(ref_bgr)
+        c_crop = _recorte_retrato(cur_bgr)
+        r_hsv = cv2.cvtColor(r_crop, cv2.COLOR_BGR2HSV)
+        c_hsv = cv2.cvtColor(c_crop, cv2.COLOR_BGR2HSV)
+        h_ref = cv2.normalize(cv2.calcHist([r_hsv], [0, 1], None, [16, 16], [0, 180, 0, 256]), None)
+        h_cur = cv2.normalize(cv2.calcHist([c_hsv], [0, 1], None, [16, 16], [0, 180, 0, 256]), None)
+        s_hist = max(0.0, float(cv2.compareHist(h_ref, h_cur, cv2.HISTCMP_CORREL)))
+
+        r_gray = cv2.equalizeHist(cv2.cvtColor(r_crop, cv2.COLOR_BGR2GRAY)).astype(np.float32)
+        c_gray = cv2.equalizeHist(cv2.cvtColor(c_crop, cv2.COLOR_BGR2GRAY)).astype(np.float32)
+        rx, ry = cv2.Sobel(r_gray, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(r_gray, cv2.CV_32F, 0, 1, ksize=3)
+        cx, cy = cv2.Sobel(c_gray, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(c_gray, cv2.CV_32F, 0, 1, ksize=3)
+        r_mag = cv2.magnitude(rx, ry).flatten()
+        c_mag = cv2.magnitude(cx, cy).flatten()
+        denom = float(np.linalg.norm(r_mag) * np.linalg.norm(c_mag)) or 1.0
+        s_grad = max(0.0, float(np.dot(r_mag, c_mag) / denom))
+
+        score = 0.40 * s_hist + 0.60 * s_grad
+        return {"autorizado": score >= float(tolerancia), "score": round(score, 3), "engine": "opencv_portrait"}
+
+    def _handle_face_capture(self, params):
+        import cv2
+
+        output_path = str(params.get("output_path") or "").strip()
+        cam_idx = int(params.get("camera_index", 0))
+        if not output_path:
+            raise ValueError("output_path é obrigatório")
+        frame = self._capturar_quadro_webcam(camera_index=cam_idx)
+        if frame is None:
+            return {"ok": False, "erro": "Webcam indisponível ou bloqueada."}
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(output_path, frame)
+        return {"ok": os.path.isfile(output_path), "caminho": output_path}
+
+    def _handle_face_verify(self, params):
+        import cv2
+
+        ref_path = str(params.get("ref_path") or "").strip()
+        probe_path = str(params.get("probe_path") or "").strip()
+        probe_paths = params.get("probe_paths") or []
+        tolerancia = float(params.get("tolerancia", 0.62))
+        cam_idx = int(params.get("camera_index", 0))
+        if not ref_path or not os.path.isfile(ref_path):
+            return {"autorizado": False, "motivo": "Rosto de referência não cadastrado."}
+        ref = cv2.imread(ref_path)
+        if ref is None:
+            return {"autorizado": False, "motivo": "Imagem de referência ilegível."}
+
+        qualidade = {"ok": True, "aviso": ""}
+        if probe_paths:
+            quadros = [cv2.imread(str(p)) for p in probe_paths if p and os.path.isfile(str(p))]
+            quadros = [q for q in quadros if q is not None]
+            cur, qualidade = self._analisar_qualidade_quadros(quadros)
+        elif probe_path and os.path.isfile(probe_path):
+            cur = cv2.imread(probe_path)
+        else:
+            quadros = self._capturar_quadros_webcam(camera_index=cam_idx, quantidade=3, intervalo_s=0.15)
+            cur, qualidade = self._analisar_qualidade_quadros(quadros)
+
+        if cur is None:
+            return {"autorizado": False, "motivo": "Webcam indisponível ou sem captura."}
+        if not qualidade.get("ok", True):
+            return {
+                "autorizado": False,
+                "score": 0.0,
+                "qualidade": qualidade,
+                "motivo": qualidade.get("aviso", "Qualidade de câmera insuficiente."),
+            }
+        res = self._comparar_rostos_cv2(ref, cur, tolerancia=tolerancia)
+        res["qualidade"] = qualidade
+        res["motivo"] = "Rosto validado." if res["autorizado"] else "Rosto não reconhecido."
+        return res
+
     def processar(self, req):
         req_id = req.get("id")
         metodo = req.get("method", "")
@@ -304,6 +559,12 @@ class AIWorkerServer:
                 res = self._handle_tts_kokoro(params)
             elif metodo == "vad":
                 res = self._handle_vad(params)
+            elif metodo == "face_capture":
+                res = self._handle_face_capture(params)
+            elif metodo == "face_verify":
+                res = self._handle_face_verify(params)
+            elif metodo == "face_ensure_models":
+                res = self._handle_face_ensure_models(params)
             elif metodo == "unload":
                 descarregados = self.descarregar_modelo(params.get("modelo"))
                 res = {"ok": True, "descarregados": descarregados}

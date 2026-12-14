@@ -1,4 +1,4 @@
-"""Base modular para Scanner Facial do J.A.R.V.I.S. (0 MB de RAM enquanto face_auth=false)."""
+"""Scanner Facial e Protocolo de Segurança sob demanda (0 MB de RAM e câmera 100% desligada quando ocioso)."""
 import json
 from pathlib import Path
 import shutil
@@ -24,8 +24,8 @@ def rosto_cadastrado(ref_path=None) -> bool:
     return alvo.is_file() and alvo.stat().st_size > 200
 
 
-def cadastrar_rosto_dono(origem_imagem=None, destino=None) -> dict:
-    """Cadastra a imagem de referência do rosto do dono via arquivo ou captura única da webcam."""
+def cadastrar_rosto_dono(origem_imagem=None, destino=None, camera_index=0) -> dict:
+    """Cadastra o rosto do dono via arquivo ou captura única sob demanda da webcam (fecha câmera ao terminar)."""
     alvo = Path(destino) if destino else REF_FACE_PATH
     alvo.parent.mkdir(parents=True, exist_ok=True)
 
@@ -34,32 +34,56 @@ def cadastrar_rosto_dono(origem_imagem=None, destino=None) -> dict:
         if not src.is_file():
             return {"ok": False, "erro": f"Imagem não encontrada: {origem_imagem}"}
         shutil.copyfile(src, alvo)
-        return {"ok": True, "caminho": str(alvo), "origem": "arquivo"}
+        return {"ok": True, "caminho": str(alvo), "origem": "arquivo", "mensagem": "Rosto de referência cadastrado com sucesso."}
 
+    # 1) Usa OpenCV 5.1 já presente no worker Python 3.12 (.piper) sem carregar nada no .venv
+    try:
+        from core.ai_worker import capturar_rosto_worker, garantir_modelos_faciais_worker, worker_disponivel
+        from core.connectivity import esta_online
+
+        if worker_disponivel():
+            if esta_online():
+                garantir_modelos_faciais_worker(baixar=True)
+            res = capturar_rosto_worker(alvo, camera_index=camera_index)
+            if res.get("ok"):
+                return {
+                    "ok": True,
+                    "caminho": str(alvo),
+                    "origem": "webcam_worker",
+                    "mensagem": "Rosto cadastrado com sucesso pela webcam, senhor. Câmera encerrada.",
+                }
+            if res.get("erro"):
+                return {"ok": False, "erro": res["erro"], "mensagem": f"Não consegui capturar seu rosto: {res['erro']}"}
+    except Exception:
+        pass
+
+    # 2) Fallback local caso cv2 esteja no .venv
     try:
         import cv2
     except ImportError:
         return {
             "ok": False,
-            "erro": "OpenCV (cv2) não instalado. Informe origem_imagem ou instale opencv-python ao ativar face_auth.",
+            "erro": "OpenCV (cv2) indisponível.",
+            "mensagem": "Não encontrei o módulo de câmera (OpenCV) para cadastrar seu rosto.",
         }
 
-    cap = cv2.VideoCapture(0)
+    cap = cv2.VideoCapture(int(camera_index))
     try:
         if not cap.isOpened():
-            return {"ok": False, "erro": "Webcam indisponível."}
+            return {"ok": False, "erro": "Webcam indisponível.", "mensagem": "A webcam está indisponível ou em uso por outro app."}
         ok, frame = cap.read()
         if not ok or frame is None:
-            return {"ok": False, "erro": "Falha ao capturar quadro da webcam."}
+            return {"ok": False, "erro": "Falha ao capturar quadro da webcam.", "mensagem": "Falha ao capturar imagem da webcam."}
         cv2.imwrite(str(alvo), frame)
-        return {"ok": True, "caminho": str(alvo), "origem": "webcam"}
+        return {"ok": True, "caminho": str(alvo), "origem": "webcam", "mensagem": "Rosto cadastrado com sucesso, senhor. Câmera encerrada."}
     finally:
         cap.release()
 
 
-def verificar_rosto_dono(tolerancia=0.6, prefs_path=None, ref_path=None) -> dict:
-    """Verifica se o rosto na webcam corresponde ao dono. Consome 0 MB de RAM quando desativado."""
-    if not face_auth_ativo(prefs_path=prefs_path):
+def verificar_rosto_dono(tolerancia=0.62, prefs_path=None, ref_path=None, probe_path="", probe_paths=None, forcar=False, camera_index=0, baixar_modelos=True) -> dict:
+    """Verifica o rosto na webcam sob demanda. Consome 0 MB de RAM quando desativado (salvo se forcar=True)."""
+    ativo = face_auth_ativo(prefs_path=prefs_path)
+    if not forcar and not ativo:
         return {
             "autorizado": True,
             "ativo": False,
@@ -71,46 +95,72 @@ def verificar_rosto_dono(tolerancia=0.6, prefs_path=None, ref_path=None) -> dict
         return {
             "autorizado": False,
             "ativo": True,
-            "motivo": f"Rosto de referência não cadastrado em {alvo}.",
+            "motivo": "Rosto de referência ainda não cadastrado. Diga 'cadastrar meu rosto' olhando para a câmera.",
         }
 
+    # 1) Delega ao worker Python 3.12 (.piper) com OpenCV 5.1 (câmera abre e fecha apenas durante a checagem)
     try:
-        import cv2
-        import numpy as np
-    except ImportError:
+        from core.ai_worker import garantir_modelos_faciais_worker, verificar_rosto_worker, worker_disponivel
+        from core.connectivity import esta_online
+
+        if worker_disponivel():
+            if baixar_modelos and not probe_path and not probe_paths and esta_online():
+                garantir_modelos_faciais_worker(baixar=True)
+            res = verificar_rosto_worker(
+                alvo, probe_path=probe_path, probe_paths=probe_paths, tolerancia=tolerancia, camera_index=camera_index
+            )
+            return {
+                "autorizado": bool(res.get("autorizado")),
+                "ativo": True,
+                "score": res.get("score", 0.0),
+                "engine": res.get("engine", "opencv_worker"),
+                "motivo": res.get("motivo") or ("Rosto validado." if res.get("autorizado") else "Rosto não reconhecido."),
+            }
+    except Exception:
+        pass
+
+    return {
+        "autorizado": False,
+        "ativo": True,
+        "motivo": "Worker de visão facial indisponível no momento.",
+    }
+
+
+def executar_protocolo_seguranca(on_status=None, tolerancia=0.62, prefs_path=None, ref_path=None, probe_path="", probe_paths=None) -> dict:
+    """Protocolo de segurança sob demanda: anuncia, abre webcam apenas para checagem, fecha e libera/bloqueia."""
+    if callable(on_status):
+        try:
+            on_status("Protocolo de segurança ativo • Verificando câmera…")
+        except Exception:
+            pass
+
+    res = verificar_rosto_dono(
+        tolerancia=tolerancia,
+        prefs_path=prefs_path,
+        ref_path=ref_path,
+        probe_path=probe_path,
+        probe_paths=probe_paths,
+        forcar=True,
+    )
+
+    if callable(on_status):
+        try:
+            on_status("")
+        except Exception:
+            pass
+
+    if res.get("autorizado"):
         return {
-            "autorizado": False,
-            "ativo": True,
-            "motivo": "Dependência de visão (opencv-python) ausente para verificação facial.",
+            "ok": True,
+            "autorizado": True,
+            "score": res.get("score", 1.0),
+            "engine": res.get("engine", ""),
+            "mensagem": "Protocolo de segurança concluído. Identidade confirmada, senhor. Comandos liberados.",
         }
-
-    cap = cv2.VideoCapture(0)
-    try:
-        if not cap.isOpened():
-            return {"autorizado": False, "ativo": True, "motivo": "Webcam indisponível."}
-        ok, frame = cap.read()
-        if not ok or frame is None:
-            return {"autorizado": False, "ativo": True, "motivo": "Falha na captura da webcam."}
-    finally:
-        cap.release()
-
-    # Comparação modular leve (histograma normalizado se face_recognition não estiver presente)
-    ref = cv2.imread(str(alvo))
-    if ref is None:
-        return {"autorizado": False, "ativo": True, "motivo": "Imagem de referência ilegível."}
-
-    try:
-        ref_hsv = cv2.cvtColor(cv2.resize(ref, (160, 160)), cv2.COLOR_BGR2HSV)
-        cur_hsv = cv2.cvtColor(cv2.resize(frame, (160, 160)), cv2.COLOR_BGR2HSV)
-        h_ref = cv2.normalize(cv2.calcHist([ref_hsv], [0, 1], None, [32, 32], [0, 180, 0, 256]), None)
-        h_cur = cv2.normalize(cv2.calcHist([cur_hsv], [0, 1], None, [32, 32], [0, 180, 0, 256]), None)
-        score = float(cv2.compareHist(h_ref, h_cur, cv2.HISTCMP_CORREL))
-        autorizado = score >= float(tolerancia)
-        return {
-            "autorizado": autorizado,
-            "ativo": True,
-            "score": round(score, 3),
-            "motivo": "Rosto validado." if autorizado else "Rosto não reconhecido.",
-        }
-    except Exception as exc:
-        return {"autorizado": False, "ativo": True, "motivo": f"Erro na comparação: {exc}"}
+    return {
+        "ok": False,
+        "autorizado": False,
+        "score": res.get("score", 0.0),
+        "engine": res.get("engine", ""),
+        "mensagem": f"Protocolo de segurança bloqueado: {res.get('motivo', 'rosto não reconhecido.')}",
+    }

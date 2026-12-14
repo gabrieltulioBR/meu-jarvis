@@ -17,11 +17,14 @@ from core.tools.desktop import (
 )
 from core.tools.documents import (
     criar_pdf,
+    gerenciar_clipboard,
+    nota_rapida,
     gerar_pdf_fpdf as _gerar_pdf_fpdf,
     ler_arquivo_markitdown as _ler_arquivo_markitdown,
     resolver_caminho as _resolver_caminho,
 )
 from core.tools.vision_uia import (
+    analisar_tela_atual,
     anotar_set_of_mark,
     capturar_screenshot_b64,
     clicar_elemento_id,
@@ -38,7 +41,9 @@ from core.tools.vision_uia import (
     similaridade_contato,
 )
 from core.tools.web_system import (
+    agendar_lembrete,
     buscar_no_pc,
+    diagnosticar_sistema,
     buscar_web_ddg as _buscar_web_ddg,
     executar_git_gh,
     executar_powershell,
@@ -287,6 +292,59 @@ TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "diagnosticar_sistema",
+            "description": "Retorna diagnóstico completo do PC em linguagem natural: CPU, RAM (total/usada/livre + top 5 processos), disco C, rede, bateria e status do worker 3.12.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gerenciar_clipboard",
+            "description": "Lê o texto da área de transferência (sanitizando chaves/tokens) ou copia texto para o clipboard.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "acao": {"type": "string", "enum": ["ler", "copiar"], "default": "ler"},
+                    "texto": {"type": "string", "default": ""},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "nota_rapida",
+            "description": "Salva ou lista notas rápidas em notas_jarvis.md.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "acao": {"type": "string", "enum": ["salvar", "listar"], "default": "salvar"},
+                    "titulo": {"type": "string", "default": ""},
+                    "texto": {"type": "string", "default": ""},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "agendar_lembrete",
+            "description": "Cria ou lista lembretes/timers locais persistidos no SQLite (ex: minutos=20 ou horario='19:00').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "acao": {"type": "string", "enum": ["criar", "listar"], "default": "criar"},
+                    "texto": {"type": "string", "default": ""},
+                    "minutos": {"type": "number", "default": 0},
+                    "horario": {"type": "string", "default": ""},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "status_pc",
             "description": "Retorna CPU, RAM, disco C e bateria.",
             "parameters": {"type": "object", "properties": {}},
@@ -373,6 +431,45 @@ TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "analisar_tela_atual",
+            "description": "Captura e analisa diretamente o que está na tela do usuário (vendo através do HUD) com visão multimodal e OCR.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "foco": {"type": "string", "enum": ["tela", "janela"], "default": "tela"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gerenciar_biometria_voz",
+            "description": "Executa teste de voz, cadastro da voz do titular ou consulta status da verificação vocal.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "acao": {"type": "string", "enum": ["testar", "cadastrar", "status"], "default": "testar"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "protocolo_seguranca_facial",
+            "description": "Executa o protocolo de segurança sob demanda via webcam (abre câmera apenas para checar o rosto, fecha em seguida e libera/bloqueia) ou cadastra o rosto do titular.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "acao": {"type": "string", "enum": ["verificar", "cadastrar", "status"], "default": "verificar"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "desligar_jarvis",
             "description": "Encerra o aplicativo J.A.R.V.I.S.",
             "parameters": {"type": "object", "properties": {}},
@@ -381,10 +478,11 @@ TOOLS_SCHEMA = [
 ]
 
 _CATEGORIAS = {
-    "vision": {"inspecionar_janela_ativa", "clicar_elemento_id", "interagir_elemento_ui", "obter_print_tela", "tirar_print"},
+    "vision": {"inspecionar_janela_ativa", "analisar_tela_atual", "clicar_elemento_id", "interagir_elemento_ui", "obter_print_tela", "tirar_print"},
+    "security": {"gerenciar_biometria_voz", "protocolo_seguranca_facial"},
     "desktop": {"controlar_navegador", "enviar_whatsapp", "digitar_texto", "pressionar_atalho", "controlar_mouse", "focar_janela", "abrir_teclado_virtual", "controlar_midia", "abrir_app"},
-    "documents": {"criar_pdf", "ler_arquivo"},
-    "web_system": {"pesquisar_web", "executar_git_gh", "gerenciar_memoria", "status_pc", "buscar_no_pc", "gerenciar_sistema_arquivos", "executar_powershell", "desligar_jarvis"},
+    "documents": {"criar_pdf", "ler_arquivo", "gerenciar_clipboard", "nota_rapida"},
+    "web_system": {"pesquisar_web", "executar_git_gh", "gerenciar_memoria", "diagnosticar_sistema", "agendar_lembrete", "status_pc", "buscar_no_pc", "gerenciar_sistema_arquivos", "executar_powershell", "desligar_jarvis"},
 }
 
 
@@ -529,6 +627,26 @@ def executar_ferramenta_estruturada(nome, args=None, on_shutdown=None):
         if nome == "gerenciar_memoria":
             return resposta_estruturada(True, gerenciar_memoria(args.get("acao", "listar"), args.get("conteudo", ""), args.get("categoria", "geral"), chave=args.get("chave", "")))
 
+        if nome == "diagnosticar_sistema":
+            return resposta_estruturada(True, diagnosticar_sistema())
+
+        if nome == "gerenciar_clipboard":
+            return resposta_estruturada(True, gerenciar_clipboard(args.get("acao", "ler"), args.get("texto", "")))
+
+        if nome == "nota_rapida":
+            return resposta_estruturada(True, nota_rapida(args.get("acao", "salvar"), args.get("texto", ""), args.get("titulo", "")))
+
+        if nome == "agendar_lembrete":
+            return resposta_estruturada(
+                True,
+                agendar_lembrete(
+                    acao=args.get("acao", "criar"),
+                    texto=args.get("texto", ""),
+                    minutos=args.get("minutos", 0),
+                    horario=args.get("horario", ""),
+                ),
+            )
+
         if nome == "status_pc":
             return resposta_estruturada(True, status_pc())
 
@@ -553,6 +671,33 @@ def executar_ferramenta_estruturada(nome, args=None, on_shutdown=None):
 
         if nome == "executar_powershell":
             return resposta_estruturada(True, executar_powershell(args.get("comando", "")))
+
+        if nome == "analisar_tela_atual":
+            dados = analisar_tela_atual(foco=args.get("foco", "tela"))
+            return resposta_estruturada(True, dados.get("texto", "Tela capturada."), dados=dados)
+
+        if nome == "gerenciar_biometria_voz":
+            from core.voice_auth import cadastrar_voz_dono, executar_teste_voz, voice_auth_ativo, voz_cadastrada
+
+            acao_v = str(args.get("acao", "testar")).strip().lower()
+            if acao_v == "status":
+                st = f"Verificação de voz: {'ativa' if voice_auth_ativo() else 'desativada'}. Perfil vocal: {'cadastrado' if voz_cadastrada() else 'não cadastrado'}."
+                return resposta_estruturada(True, st)
+            res_v = cadastrar_voz_dono() if acao_v == "cadastrar" else executar_teste_voz()
+            return resposta_estruturada(bool(res_v.get("ok")), res_v.get("mensagem", "Teste de voz concluído."), dados=res_v)
+
+        if nome == "protocolo_seguranca_facial":
+            from core.vision_auth import cadastrar_rosto_dono, executar_protocolo_seguranca, face_auth_ativo, rosto_cadastrado
+
+            acao_f = str(args.get("acao", "verificar")).strip().lower()
+            if acao_f == "status":
+                st = f"Verificação facial: {'ativa' if face_auth_ativo() else 'desativada'}. Rosto de referência: {'cadastrado' if rosto_cadastrado() else 'não cadastrado'}."
+                return resposta_estruturada(True, st)
+            if acao_f == "cadastrar":
+                res_f = cadastrar_rosto_dono()
+                return resposta_estruturada(bool(res_f.get("ok")), res_f.get("mensagem") or res_f.get("erro", "Cadastro concluído."), dados=res_f)
+            res_p = executar_protocolo_seguranca()
+            return resposta_estruturada(bool(res_p.get("autorizado")), res_p.get("mensagem", "Protocolo concluído."), dados=res_p)
 
         if nome == "desligar_jarvis":
             if on_shutdown:

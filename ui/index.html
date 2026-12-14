@@ -89,6 +89,7 @@
         <span id="statCpu" class="stat-chip">CPU --%</span>
         <span class="hud-sep">|</span>
         <span id="statRam" class="stat-chip">RAM --%</span>
+        <span id="routeBadge" class="route-chip" title="Rota de IA ativa">Auto</span>
       </div>
 
       <div class="hud-controls">
@@ -153,6 +154,16 @@
         <input id="chkLocalStt" type="checkbox" />
         <span>Transcrever só neste PC (Vosk local)</span>
       </label>
+
+      <div class="settings-status-row">
+        <span class="stat-chip">Worker 3.12: <strong id="workerBadge">descarregado</strong></span>
+      </div>
+
+      <div class="bio-quick-row">
+        <button class="bio-btn" onclick="window.acaoBiometria('teste_voz')" title="Executar teste de voz">Teste de Voz</button>
+        <button class="bio-btn" onclick="window.acaoBiometria('cadastrar_rosto')" title="Cadastrar rosto pela webcam">Cadastrar Rosto</button>
+        <button class="bio-btn bio-sec" onclick="window.acaoBiometria('protocolo_seguranca')" title="Iniciar protocolo de segurança facial">Protocolo</button>
+      </div>
 
       <div class="settings-actions">
         <button class="btn-secondary" onclick="window.toggleSettings()">Fechar</button>

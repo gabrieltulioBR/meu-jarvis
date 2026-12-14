@@ -600,6 +600,16 @@ class VoiceEngine:
                         continue
                     if self.modo_wake and not WAKE.match(texto):
                         continue
+                    try:
+                        from core.voice_auth import verificar_pcm_dono, voice_auth_ativo
+
+                        if voice_auth_ativo():
+                            chk = verificar_pcm_dono(pcm)
+                            if not chk.get("autorizado", True):
+                                self.aviso("Voz não reconhecida")
+                                continue
+                    except Exception:
+                        pass
                     self.comando(WAKE.sub("", texto) or "Jarvis")
         except Exception as exc:
             if atual():
