@@ -10,12 +10,16 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
+from PIL import Image
+
 from core.commands import direto
 from core.kokoro_tts import gerar_kokoro_wav, resetar_estado_kokoro
 from core.overlay import (
+    AC_SRC_ALPHA,
     CLICK_THROUGH_FLAGS,
     GWL_EXSTYLE,
     JarvisOverlay,
+    ULW_ALPHA,
     WS_EX_LAYERED,
     WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
@@ -23,13 +27,16 @@ from core.overlay import (
     WS_EX_TRANSPARENT,
     aplicar_click_through,
     controle_visual,
+    imagem_rgba_para_bgra_premult,
     overlay,
+    renderizar_quadro_argb,
 )
 from core.pc_agent import (
     enviar_whatsapp_inteligente,
     formatar_inspecao_texto,
     inspecionar_janela_ativa,
     interagir_elemento_ui,
+    similaridade_contato,
 )
 from core.speech import HELLO, PREVIEW, Sintese, limpar, quebrar_frases
 from core.tools import (
@@ -44,7 +51,7 @@ from core.tools import (
     executar_git_gh,
     pressionar_atalho,
 )
-from core.voice import VoiceEngine, WAKE
+from core.voice import VoiceEngine, WAKE, detectar_barge_in, juntar_letras_soletradas
 from main import Cerebro, JarvisAPI
 
 
@@ -96,12 +103,24 @@ class Teste(unittest.TestCase):
         self.assertFalse(WAKE.match("Ok Google"))
         self.assertFalse(WAKE.match("O filme do Jarvis"))
 
+    def test_juntar_letras_soletradas(self):
+        self.assertEqual(juntar_letras_soletradas("H A L L A N"), "Hallan")
+        self.assertEqual(
+            juntar_letras_soletradas("Mande mensagem para H A L L A N Anderson"),
+            "Mande mensagem para Hallan Anderson",
+        )
+        self.assertEqual(juntar_letras_soletradas("normas A B N T"), "normas ABNT")
+        self.assertEqual(juntar_letras_soletradas("o carro e a casa"), "o carro e a casa")
+
     def test_limpeza_e_quebra_frases(self):
         self.assertEqual(limpar("**Ação** 55% https://exemplo.com 🛠"), "Ação 55 por cento")
         self.assertIn("horas", limpar("São 14:05."))
         self.assertIn("a bê êne tê", limpar("Normas ABNT"))
         frases = quebrar_frases("Primeira frase curta. Segunda frase! Terceira pergunta?", limite=120)
         self.assertEqual(frases, ["Primeira frase curta.", "Segunda frase!", "Terceira pergunta?"])
+        # Fluxo contínuo para respostas curtas/médias
+        unico = quebrar_frases("Primeira frase. Segunda frase.", limite=220, permitir_bloco_unico=True)
+        self.assertEqual(unico, ["Primeira frase. Segunda frase."])
 
     def test_clipes(self):
         with patch("core.speech._edge", side_effect=AssertionError):
@@ -170,7 +189,9 @@ class Teste(unittest.TestCase):
         }
         self.assertTrue(esperadas.issubset(nomes))
 
-    def test_overlay_click_through_e_lifecycle(self):
+    def test_overlay_argb_click_through_e_lifecycle(self):
+        self.assertEqual(ULW_ALPHA, 0x00000002)
+        self.assertEqual(AC_SRC_ALPHA, 0x01)
         fake_user32 = Mock()
         fake_user32.GetWindowLongW.return_value = 0x00000100
         with patch("core.overlay.ctypes.windll", NS(user32=fake_user32)):
@@ -187,17 +208,29 @@ class Teste(unittest.TestCase):
         self.assertEqual(novo & CLICK_THROUGH_FLAGS, CLICK_THROUGH_FLAGS)
         fake_user32.SetWindowLongW.assert_called_once_with(12345, GWL_EXSTYLE, esperado)
 
+        # Renderização RGBA 32-bit anti-aliased com canal alfa real
+        img = renderizar_quadro_argb(640, 360, 0.5, 320, 180, rotulo="JARVIS")
+        self.assertEqual((img.mode, img.size), ("RGBA", (640, 360)))
+        alfa = list(img.getchannel("A").getdata())
+        self.assertTrue(any(0 < a < 255 for a in alfa))  # Anti-aliasing/blur suave
+        self.assertEqual(img.getpixel((200, 100))[3], 0)  # Interior 100% transparente
+
+        # Conversão BGRA pré-multiplicada exata
+        px_img = Image.new("RGBA", (1, 1), (200, 100, 50, 128))
+        bgra = imagem_rgba_para_bgra_premult(px_img)
+        self.assertEqual(len(bgra), 4)
+        self.assertEqual(list(bgra), [25, 50, 100, 128])
+
         ov = JarvisOverlay()
         self.assertFalse(ov.ativo)
-        ov.ativar("J.A.R.V.I.S. • Teste", alvo=(300, 400))
+        ov.ativar("JARVIS", alvo=(300, 400))
         self.assertTrue(ov.ativo)
-        ov.atualizar_alvo(500, 200, "J.A.R.V.I.S. • Clicando")
+        ov.atualizar_alvo(500, 200, "JARVIS • Clicando")
         ov.desativar()
         self.assertFalse(ov.ativo)
 
-        # Garante desligamento automático mesmo em caso de exceção
         try:
-            with controle_visual("J.A.R.V.I.S. • Erro"):
+            with controle_visual("JARVIS • Erro"):
                 self.assertTrue(overlay.ativo)
                 raise RuntimeError("falha simulada")
         except RuntimeError:
@@ -207,12 +240,12 @@ class Teste(unittest.TestCase):
     def test_inspecao_uia_e_interacao(self):
         btn_enviar = _FakeCtrl("ButtonControl", "Enviar", _FakeRect(800, 500, 900, 540))
         edt_busca = _FakeCtrl("EditControl", "Pesquisar", _FakeRect(100, 80, 340, 120))
-        item_alan = _FakeCtrl("ListItemControl", "Alan Anderson", _FakeRect(80, 160, 340, 220))
+        item_hallan = _FakeCtrl("ListItemControl", "Hallan Anderson", _FakeRect(80, 160, 340, 220))
         janela_fake = _FakeCtrl(
             "WindowControl",
             "WhatsApp",
             _FakeRect(0, 0, 1200, 800),
-            children=[edt_busca, item_alan, btn_enviar],
+            children=[edt_busca, item_hallan, btn_enviar],
             classe="ApplicationFrameWindow",
         )
         fake_auto = NS(
@@ -237,11 +270,16 @@ class Teste(unittest.TestCase):
              patch("pyautogui.click") as mock_click, \
              patch("core.pc_agent.time.sleep"):
             res = interagir_elemento_ui("Enviar", acao="clicar")
-        mock_move.assert_called_once_with(850, 520, duration=0.18)
+        self.assertEqual(mock_move.call_args.args[:2], (850, 520))
+        self.assertEqual(mock_move.call_args.kwargs.get("duration"), 0.35)
         mock_click.assert_called_once_with(850, 520)
         self.assertIn("Tela atualizada", res)
 
-    def test_enviar_whatsapp_inteligente_uia(self):
+    def test_whatsapp_correspondencia_fonetica_hallan_vs_alan(self):
+        self.assertGreaterEqual(similaridade_contato("Hallan Anderson", "Alan Anderson"), 0.72)
+        self.assertGreaterEqual(similaridade_contato("Hallan Anderson • 13:45", "Alan Anderson"), 0.72)
+        self.assertLess(similaridade_contato("Maria Silva", "Alan Anderson"), 0.72)
+
         insp_inicial = {
             "janela": "WhatsApp",
             "retangulo": [0, 0, 1200, 800],
@@ -253,14 +291,15 @@ class Teste(unittest.TestCase):
             "janela": "WhatsApp",
             "retangulo": [0, 0, 1200, 800],
             "elementos": [
-                {"tipo": "ListItemControl", "nome": "Alan Anderson • Online", "automation_id": "", "x": 190, "y": 210},
+                {"tipo": "TextControl", "nome": "Conversas", "automation_id": "", "x": 120, "y": 140},
+                {"tipo": "GroupControl", "nome": "Hallan Anderson • Online", "automation_id": "", "x": 190, "y": 210},
             ],
         }
         insp_chat = {
             "janela": "WhatsApp",
             "retangulo": [0, 0, 1200, 800],
             "elementos": [
-                {"tipo": "TextControl", "nome": "Alan Anderson", "automation_id": "HeaderTitle", "x": 520, "y": 60},
+                {"tipo": "TextControl", "nome": "Hallan Anderson", "automation_id": "HeaderTitle", "x": 520, "y": 60},
                 {"tipo": "EditControl", "nome": "Digite uma mensagem", "automation_id": "InputBar", "x": 650, "y": 740},
             ],
         }
@@ -272,18 +311,18 @@ class Teste(unittest.TestCase):
              patch("pyautogui.hotkey") as mock_hotkey, \
              patch("pyautogui.press") as mock_press, \
              patch("core.pc_agent.time.sleep"):
-            res = enviar_whatsapp("Alan Anderson", "Fala Alan, tudo bem?")
+            res = enviar_whatsapp("Alan Anderson", "Fala Hallan, tudo certo?")
 
         self.assertIn("conversa confirmada", res)
         mock_copy.assert_any_call("Alan Anderson")
-        mock_copy.assert_any_call("Fala Alan, tudo bem?")
+        mock_copy.assert_any_call("Fala Hallan, tudo certo?")
         mock_click.assert_any_call(190, 210)
         mock_click.assert_any_call(650, 740)
         mock_hotkey.assert_any_call("ctrl", "v")
         mock_press.assert_called_with("enter")
-        self.assertGreaterEqual(mock_move.call_count, 3)
+        self.assertTrue(all(c.kwargs.get("duration") == 0.35 for c in mock_move.call_args_list))
 
-        # Trava de segurança: contato não aparece nos resultados -> não envia nada
+        # Trava de segurança quando não há nenhum resultado
         vazio = {"janela": "WhatsApp", "retangulo": [0, 0, 1200, 800], "elementos": []}
         with patch("core.pc_agent._focar_ou_abrir_whatsapp", return_value=True), \
              patch("core.pc_agent.inspecionar_janela_ativa", return_value=vazio), \
@@ -378,18 +417,31 @@ class Teste(unittest.TestCase):
             self.assertFalse(mock_popen.call_args.kwargs.get("shell", True))
             self.assertIsInstance(mock_popen.call_args.args[0], list)
 
-    def test_anti_eco_e_cancelar(self):
+    def test_barge_in_e_cancelamento_de_turno(self):
+        # Eco da caixa de som abaixo de nivel_saida * 1.7 é ignorado
+        self.assertFalse(detectar_barge_in(rms=1400, limiar_base=300, nivel_saida_rms=1000))
+        # Voz humana forte acima do limiar dispara barge-in
+        self.assertTrue(detectar_barge_in(rms=2100, limiar_base=300, nivel_saida_rms=1000))
+        self.assertFalse(detectar_barge_in(rms=600, limiar_base=300, nivel_saida_rms=0))
+        self.assertTrue(detectar_barge_in(rms=900, limiar_base=300, nivel_saida_rms=0))
+
         inicio = threading.Event()
         termina = threading.Event()
         voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, None)
 
-        voz._definir_estado("falando")
-        self.assertTrue(voz._bloqueado_anti_eco())
-        voz._definir_estado("ouvindo")
-        voz.retomar = time.monotonic() + 0.25
-        self.assertTrue(voz._bloqueado_anti_eco())
-        voz.retomar = time.monotonic() - 0.1
-        self.assertFalse(voz._bloqueado_anti_eco())
+        with patch("core.voice.sd.stop") as mock_stop:
+            t1, evt1 = voz.novo_turno()
+            self.assertTrue(voz.turno_ativo(t1))
+            t2 = voz.interromper_turno()
+            self.assertGreater(t2, t1)
+            self.assertTrue(evt1.is_set())
+            self.assertFalse(voz.turno_ativo(t1))
+            self.assertTrue(voz.turno_ativo(t2))
+            self.assertGreaterEqual(mock_stop.call_count, 2)
+
+        # Cerebro descarta imediatamente se cancel_evt já estiver sinalizado
+        brain = Cerebro()
+        self.assertEqual(brain.responder("Teste cancelado", Mock(), cancel_evt=evt1), ("", "Cancelado"))
 
         def lento(frase, modo, cancel, avisar):
             inicio.set()
@@ -398,14 +450,21 @@ class Teste(unittest.TestCase):
             return b"antigo"
 
         voz.sintese.gerar = lento
-        with patch("core.voice.tocar") as tocar:
+        with patch("core.voice.tocar") as tocar, patch("core.voice.sd.stop"):
             voz.falar("teste")
             self.assertTrue(inicio.wait(2))
-            voz.parar_audio()
+            voz.interromper_turno()
             self.assertTrue(termina.wait(2))
             with voz.audio_lock:
                 tocar.assert_not_called()
             self.assertFalse(voz.falando)
+
+    def test_limpa_aviso_ao_entrar_em_falando(self):
+        api = JarvisAPI()
+        api._js = Mock()
+        api._estado("falando")
+        api._js.assert_any_call("aviso", "")
+        api._js.assert_any_call("estado", "falando")
 
     def test_modo_autonomo_e_recusa(self):
         api = JarvisAPI()
@@ -448,7 +507,6 @@ class Teste(unittest.TestCase):
         self.assertEqual(origem, "Groq")
         self.assertIn("Enviar", resposta)
         self.assertEqual(c.chat.completions.create.call_count, 3)
-        # Passo 2 deve usar modelo de visão e conter payload image_url
         chamada_passo2 = c.chat.completions.create.call_args_list[1].kwargs
         self.assertEqual(chamada_passo2["model"], "meta-llama/llama-4-scout-17b-16e-instruct")
         tem_img = any(

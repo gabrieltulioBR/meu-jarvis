@@ -44,11 +44,13 @@ def limpar(texto):
     return " ".join(re.sub(r"[^\w\s.,!?;:\-]", " ", texto).split())
 
 
-def quebrar_frases(texto, limite=190):
-    """Divide o texto por sentenças (., !, ?) para sintetizar a primeira frase imediatamente."""
+def quebrar_frases(texto, limite=220, permitir_bloco_unico=False):
+    """Divide o texto por sentenças (., !, ?) ou mantém contínuo quando curto/médio."""
     texto = " ".join((texto or "").split())
     if not texto:
         return []
+    if permitir_bloco_unico and len(texto) <= 260:
+        return [texto]
     brutas = re.split(r"(?<=[.!?])\s+", texto)
     resultado = []
     for sentenca in brutas:
@@ -158,12 +160,16 @@ class Sintese:
         self.cache = OrderedDict()
         self._kokoro_aviso_exibido = False
 
-    def gerar_stream(self, texto, modo, cancel, aviso, limite=190):
-        """Sintetiza em pipeline: entrega a 1ª frase imediatamente enquanto gera as próximas."""
-        frases = quebrar_frases(texto, limite=limite)
+    def gerar_stream(self, texto, modo, cancel, aviso, limite=220):
+        """Sintetiza em fluxo contínuo: pré-carrega próximos trechos antes do atual terminar."""
+        frases = quebrar_frases(
+            texto,
+            limite=limite,
+            permitir_bloco_unico=(modo != "rvc"),
+        )
         if not frases:
             return
-        fila = queue.Queue(maxsize=2)
+        fila = queue.Queue(maxsize=3)
         fim = object()
 
         def produtor():
@@ -177,7 +183,7 @@ class Sintese:
                     if wav:
                         while not cancel.is_set():
                             try:
-                                fila.put(wav, timeout=0.1)
+                                fila.put(wav, timeout=0.05)
                                 break
                             except queue.Full:
                                 continue
@@ -197,7 +203,7 @@ class Sintese:
         try:
             while not cancel.is_set():
                 try:
-                    item = fila.get(timeout=0.1)
+                    item = fila.get(timeout=0.05)
                 except queue.Empty:
                     if not worker.is_alive():
                         break

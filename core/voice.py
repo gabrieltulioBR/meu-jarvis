@@ -14,7 +14,36 @@ import sounddevice as sd
 
 from core.speech import ROOT, Sintese
 
-WAKE = re.compile(r"^(?:(?:ei|oi|hey|ok|olá)[\s,]+)?(?:j[áa]rvi[sz]|jarves|j[áa]rvisse|j\.a\.r\.v\.i\.s\.?)(?=\W|$)[\s,.?!:;-]*", re.I)
+WAKE = re.compile(
+    r"^(?:(?:ei|oi|hey|ok|olá)[\s,]+)?(?:j[áa]rvi[sz]|jarves|j[áa]rvisse|j\.a\.r\.v\.i\.s\.?)(?=\W|$)[\s,.?!:;-]*",
+    re.I,
+)
+_SOLETRADO = re.compile(r"(?<!\w)(?:[A-Za-zÀ-ÿ]\.?(?:[\s\-]+)){2,}[A-Za-zÀ-ÿ]\.?(?!\w)")
+_SIGLAS_MAIUSCULAS = {
+    "ABNT", "PDF", "CPU", "RAM", "USB", "URL", "API", "SSH", "GIT", "SQL",
+    "HTML", "CSS", "TCC", "GPT", "LLM", "STT", "TTS", "RVC", "HUD", "UIA",
+    "CMD", "EXE", "PNG", "JPG", "WAV", "MP3", "MP4", "PIX", "CPF", "CNPJ",
+}
+
+
+def juntar_letras_soletradas(texto):
+    """Junta sequências de letras soletradas isoladas (ex: 'H A L L A N' -> 'Hallan')."""
+    if not texto:
+        return ""
+
+    def _substituir(match):
+        bruto = match.group(0)
+        letras = re.sub(r"[\s\-.]+", "", bruto)
+        if len(letras) < 3:
+            return bruto
+        upper = letras.upper()
+        if upper in _SIGLAS_MAIUSCULAS:
+            return upper
+        if any(c.isupper() for c in letras):
+            return letras.capitalize()
+        return letras.lower()
+
+    return _SOLETRADO.sub(_substituir, str(texto))
 
 
 def partes(texto, limite):
@@ -31,21 +60,90 @@ def partes(texto, limite):
         yield atual
 
 
-def tocar(wav, cancel, medidor=None):
+def detectar_barge_in(rms, limiar_base, nivel_saida_rms):
+    """Detecta voz do usuário acima do eco da caixa de som durante a fala do assistente."""
+    return float(rms) > max(float(limiar_base) * 2.5, float(nivel_saida_rms) * 1.7)
+
+
+def _parar_sd_seguro():
+    try:
+        sd.stop()
+    except Exception:
+        pass
+
+
+class _StreamSaidaContinuo:
+    """Mantém o mesmo RawOutputStream aberto entre trechos consecutivos (0 ms de pausa)."""
+
+    def __init__(self):
+        self.stream = None
+        self.formato = None
+
+    def obter(self, samplerate, channels):
+        fmt = (samplerate, channels)
+        if self.stream is not None and self.formato != fmt:
+            self.fechar(abortar=False)
+        if self.stream is None:
+            self.stream = sd.RawOutputStream(
+                samplerate=samplerate,
+                channels=channels,
+                dtype="int16",
+                latency="low",
+            )
+            self.stream.start()
+            self.formato = fmt
+        return self.stream
+
+    def fechar(self, abortar=False):
+        if self.stream is not None:
+            try:
+                if abortar:
+                    self.stream.abort()
+                else:
+                    self.stream.stop()
+                self.stream.close()
+            except Exception:
+                pass
+            self.stream = None
+            self.formato = None
+
+
+def tocar(wav, cancel, medidor=None, on_rms=None, stream_ctx=None):
     with wave.open(io.BytesIO(wav)) as f:
         if f.getsampwidth() != 2:
             raise ValueError("Áudio incompatível")
-        with sd.RawOutputStream(samplerate=f.getframerate(), channels=f.getnchannels(),
-                                dtype="int16", latency="low") as out:
-            while not cancel.is_set() and (data := f.readframes(960)):
+        sr = f.getframerate()
+        ch = f.getnchannels()
+        if stream_ctx is not None:
+            out = stream_ctx.obter(sr, ch)
+            while not cancel.is_set() and (data := f.readframes(640)):
                 out.write(data)
+                pcm = array.array("h", data)
+                rms = math.sqrt(sum(x * x for x in pcm) / len(pcm)) if pcm else 0.0
+                if on_rms:
+                    on_rms(rms)
                 if medidor:
-                    # O HUD recebe apenas a intensidade do bloco que está tocando.
-                    pcm = array.array("h", data)
-                    rms = math.sqrt(sum(x*x for x in pcm) / len(pcm))
                     medidor(min(1.0, math.sqrt(rms / 5000)))
             if cancel.is_set():
-                out.abort()
+                stream_ctx.fechar(abortar=True)
+                _parar_sd_seguro()
+        else:
+            with sd.RawOutputStream(
+                samplerate=sr, channels=ch, dtype="int16", latency="low"
+            ) as out:
+                while not cancel.is_set() and (data := f.readframes(640)):
+                    out.write(data)
+                    pcm = array.array("h", data)
+                    rms = math.sqrt(sum(x * x for x in pcm) / len(pcm)) if pcm else 0.0
+                    if on_rms:
+                        on_rms(rms)
+                    if medidor:
+                        medidor(min(1.0, math.sqrt(rms / 5000)))
+                if cancel.is_set():
+                    out.abort()
+                    _parar_sd_seguro()
+    if on_rms:
+        on_rms(0.0)
 
 
 class VoiceEngine:
@@ -58,6 +156,10 @@ class VoiceEngine:
         self.modo = "rapida"
         self.sintese = Sintese()
         self.cancel = threading.Event()
+        self._turno_lock = threading.Lock()
+        self._turno_id = 0
+        self._cancelar_turno = threading.Event()
+        self._nivel_saida_rms = 0.0
         self.audio_lock = threading.Lock()
         self.mic_lock = threading.Lock()
         self.sessao = 0
@@ -73,6 +175,35 @@ class VoiceEngine:
     def _medir(self, valor):
         self.nivel = (time.monotonic(), round(valor, 2))
 
+    def _definir_nivel_saida(self, rms):
+        self._nivel_saida_rms = float(rms)
+
+    def novo_turno(self):
+        """Inicia um novo turno, cancelando imediatamente áudio e processamento anteriores (<50ms)."""
+        with self._turno_lock:
+            self._turno_id += 1
+            self._cancelar_turno.set()
+            self.cancel.set()
+            self._cancelar_turno = threading.Event()
+            self._nivel_saida_rms = 0.0
+            self.falando = False
+            turno = self._turno_id
+            evt = self._cancelar_turno
+        _parar_sd_seguro()
+        self._medir(0)
+        return turno, evt
+
+    def interromper_turno(self):
+        """Interrupção imediata por barge-in ou usuário: corta playback em <50ms e invalida turno anterior."""
+        turno, _ = self.novo_turno()
+        self.retomar = 0
+        self.repouso()
+        return turno
+
+    def turno_ativo(self, turno_id):
+        with self._turno_lock:
+            return turno_id == self._turno_id and not self._cancelar_turno.is_set()
+
     def _bloqueado_anti_eco(self):
         return (
             self.falando
@@ -87,15 +218,19 @@ class VoiceEngine:
 
     def parar_audio(self):
         self.cancel.set()
+        _parar_sd_seguro()
+        self._nivel_saida_rms = 0.0
         self._medir(0)
-        self.retomar = time.monotonic() + 0.25
+        self.retomar = time.monotonic() + 0.12
         self.falando = False
         self.repouso()
 
-    def falar(self, texto, on_done=None):
+    def falar(self, texto, on_done=None, turno_id=None):
         self.cancel.set()
         cancel = self.cancel = threading.Event()
         modo = self.modo
+        if turno_id is not None and not self.turno_ativo(turno_id):
+            return
         if modo == "mudo":
             self.falando = False
             self.repouso()
@@ -105,23 +240,35 @@ class VoiceEngine:
         self.falando = True
 
         def executar():
+            stream_ctx = _StreamSaidaContinuo()
             try:
                 with self.audio_lock:
-                    limite = 85 if modo == "rvc" else 190
+                    limite = 85 if modo == "rvc" else 220
                     self._definir_estado("gerando")
-                    for wav in self.sintese.gerar_stream(texto[:1200], modo, cancel, self.aviso, limite=limite):
-                        if cancel.is_set():
+                    for wav in self.sintese.gerar_stream(
+                        texto[:1500], modo, cancel, self.aviso, limite=limite
+                    ):
+                        if cancel.is_set() or (turno_id is not None and not self.turno_ativo(turno_id)):
                             break
+                        if modo == "rapida":
+                            self.aviso("")
                         self._definir_estado("falando")
-                        tocar(wav, cancel, self._medir)
+                        tocar(
+                            wav,
+                            cancel,
+                            self._medir,
+                            on_rms=self._definir_nivel_saida,
+                            stream_ctx=stream_ctx,
+                        )
             except Exception as exc:
                 if not cancel.is_set():
                     self.aviso("Falha de áudio • " + type(exc).__name__)
             finally:
+                stream_ctx.fechar(abortar=cancel.is_set())
+                self._nivel_saida_rms = 0.0
                 if self.cancel is cancel and not cancel.is_set():
                     self._medir(0)
-                    # Anti-eco: libera a escuta somente 250ms após terminar de falar
-                    self.retomar = time.monotonic() + 0.25
+                    self.retomar = time.monotonic() + 0.18
                     self.falando = False
                     self.repouso()
                     if on_done:
@@ -130,6 +277,7 @@ class VoiceEngine:
         threading.Thread(target=executar, daemon=True).start()
 
     def transcrever(self, pcm):
+        texto = ""
         if self.groq and time.monotonic() >= self.tentar_groq:
             try:
                 buf = io.BytesIO()
@@ -143,20 +291,23 @@ class VoiceEngine:
                     timeout=6.0,
                     prompt=(
                         "Comandos para J.A.R.V.I.S., ABNT, PDF, WhatsApp, GitHub, "
-                        "PowerShell, Alan Santos, abrir programas, Gabriel, Windows, "
+                        "PowerShell, Alan Santos, Hallan Anderson, abrir programas, Gabriel, Windows, "
                         "Premiere, After Effects, VS Code, Spotify, YouTube"
                     ),
                 )
-                return res.text.strip()
+                texto = res.text.strip()
             except Exception:
                 self.tentar_groq = time.monotonic() + 60
-        import vosk
-        if self.vosk is None:
-            vosk.SetLogLevel(-1)
-            self.vosk = vosk.Model(str(ROOT / "model-pt"))
-        rec = vosk.KaldiRecognizer(self.vosk, 16000)
-        rec.AcceptWaveform(pcm)
-        return json.loads(rec.FinalResult()).get("text", "").strip()
+        if not texto:
+            import vosk
+
+            if self.vosk is None:
+                vosk.SetLogLevel(-1)
+                self.vosk = vosk.Model(str(ROOT / "model-pt"))
+            rec = vosk.KaldiRecognizer(self.vosk, 16000)
+            rec.AcceptWaveform(pcm)
+            texto = json.loads(rec.FinalResult()).get("text", "").strip()
+        return juntar_letras_soletradas(texto)
 
     def alternar_microfone(self, ativo):
         if self.mic_ativo == bool(ativo):
@@ -174,14 +325,15 @@ class VoiceEngine:
         def ler(stream):
             raw = bytes(stream.read(800)[0])
             samples = array.array("h", raw)
-            return raw, math.sqrt(sum(x*x for x in samples) / len(samples))
+            return raw, math.sqrt(sum(x * x for x in samples) / len(samples))
 
         def atual():
             return self.mic_ativo and self.sessao == sessao
 
         try:
-            with self.mic_lock, sd.RawInputStream(samplerate=16000, channels=1,
-                    dtype="int16", blocksize=800) as stream:
+            with self.mic_lock, sd.RawInputStream(
+                samplerate=16000, channels=1, dtype="int16", blocksize=800
+            ) as stream:
                 if not atual():
                     return
                 self.repouso()
@@ -189,16 +341,42 @@ class VoiceEngine:
                 base = max(170, min(2200, median(ler(stream)[1] for _ in range(8)) * 2.3))
                 self.aviso("")
                 antes = deque(maxlen=6)
+                barge_buf = deque(maxlen=6)
+                barge_hits = 0
                 frames = []
                 silencio = voz = 0
                 while atual():
                     raw, rms = ler(stream)
-                    if self._bloqueado_anti_eco():
-                        antes.clear()
-                        frames.clear()
-                        silencio = voz = 0
+                    em_atividade = (
+                        self.falando
+                        or self.estado_atual in ("falando", "gerando", "pensando")
+                        or self.ocupado()
+                    )
+                    if em_atividade:
+                        # Barge-in dinâmico: ignora eco da caixa, mas interrompe se o usuário falar por ~180ms
+                        if detectar_barge_in(rms, base, self._nivel_saida_rms):
+                            barge_hits += 1
+                            barge_buf.append(raw)
+                            if barge_hits >= 4:
+                                self.interromper_turno()
+                                frames = list(barge_buf)
+                                barge_buf.clear()
+                                antes.clear()
+                                voz = barge_hits
+                                silencio = 0
+                                barge_hits = 0
+                                self.aviso("Escutando…")
+                                continue
+                        else:
+                            barge_hits = 0
+                            barge_buf.clear()
                         continue
-                    self._medir(min(1.0, math.sqrt(max(0, rms - base * .58) / 3900)))
+
+                    if time.monotonic() < self.retomar and not frames:
+                        antes.clear()
+                        continue
+
+                    self._medir(min(1.0, math.sqrt(max(0, rms - base * 0.58) / 3900)))
                     if not frames:
                         antes.append(raw)
                         if rms <= base:
@@ -208,7 +386,7 @@ class VoiceEngine:
                         self.aviso("Escutando…")
                     else:
                         frames.append(raw)
-                    if rms > base * .72:
+                    if rms > base * 0.72:
                         voz += 1
                         silencio = 0
                     else:
@@ -221,12 +399,9 @@ class VoiceEngine:
                     if not pcm:
                         self.aviso("")
                         continue
-                    if self._bloqueado_anti_eco():
-                        self.aviso("")
-                        continue
                     self.aviso("Transcrevendo…")
                     texto = self.transcrever(pcm)
-                    if not atual() or self._bloqueado_anti_eco():
+                    if not atual():
                         continue
                     self.aviso("")
                     if not texto.strip(" .?!,") or "amara.org" in texto.lower():

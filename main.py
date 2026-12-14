@@ -118,7 +118,9 @@ class Cerebro:
             return str(texto_res), screenshot_b64
         return str(bruto), None
 
-    def responder(self, texto, executar):
+    def responder(self, texto, executar, cancel_evt=None):
+        if cancel_evt is not None and cancel_evt.is_set():
+            return "", "Cancelado"
         local = direto(texto, executar)
         if local:
             return local, "PC"
@@ -146,6 +148,8 @@ class Cerebro:
         }
 
         for nome, modelo in self._escolher_fila(texto):
+            if cancel_evt is not None and cancel_evt.is_set():
+                return "", "Cancelado"
             if time.monotonic() < self.aguardar.get(nome, 0):
                 continue
             cliente = self.cliente(nome)
@@ -156,6 +160,8 @@ class Cerebro:
             usar_visao = False
             try:
                 for passo in range(1, self.MAX_PASSOS_AGENTE + 1):
+                    if cancel_evt is not None and cancel_evt.is_set():
+                        return "", "Cancelado"
                     modelo_passo = modelo
                     mensagens_envio = conversa
                     if usar_visao:
@@ -188,6 +194,8 @@ class Cerebro:
                         args.update(tools=TOOLS_SCHEMA, tool_choice="auto")
 
                     msg = cliente.chat.completions.create(**args).choices[0].message
+                    if cancel_evt is not None and cancel_evt.is_set():
+                        return "", "Cancelado"
                     if not getattr(msg, "tool_calls", None):
                         resposta = (msg.content or "").strip()
                         if resposta:
@@ -223,6 +231,8 @@ class Cerebro:
 
                     ultima_imagem = None
                     for c, (f, valores) in zip(chamadas, pedidos):
+                        if cancel_evt is not None and cancel_evt.is_set():
+                            return "", "Cancelado"
                         bruto = executar(f, valores)
                         texto_res, img_b64 = self._extrair_resultado_ferramenta(bruto)
                         resultados.append(texto_res)
@@ -272,6 +282,7 @@ class JarvisAPI:
         self._window = None
         self._hud = None
         self._lock = threading.Lock()
+        self._processando = 0
         self._stop = threading.Event()
         self._ia = Cerebro()
         self._sair = False
@@ -283,7 +294,7 @@ class JarvisAPI:
             lambda s: self._js("aviso", s),
             self._voz_recebida,
             lambda m: self._js("microfone", m),
-            self._lock.locked,
+            lambda: self._processando > 0,
             None,
         )
         self._prefs = ROOT / "preferencias.json"
@@ -321,6 +332,8 @@ class JarvisAPI:
                 pass
 
     def _estado(self, nome):
+        if nome == "falando":
+            self._js("aviso", "")
         self._js("estado", nome)
 
     def _voz_recebida(self, texto):
@@ -389,7 +402,7 @@ class JarvisAPI:
         return True
 
     def testar_voz(self):
-        if not self._lock.locked():
+        if self._processando == 0:
             self._js("aviso", "")
             self._voice.falar(PREVIEW)
 
@@ -412,36 +425,44 @@ class JarvisAPI:
 
     def enviar_comando(self, texto):
         texto = str(texto or "").strip()[:3000]
-        if not texto or not self._lock.acquire(False):
+        if not texto:
             return False
+        turno_id, cancel_evt = self._voice.novo_turno()
+        with self._lock:
+            self._processando += 1
         inicio = time.perf_counter()
         try:
-            self.parar()
             self._sair = False
             self._js("aviso", "")
             self._js("mensagem", "user", texto)
             self._estado("pensando")
-            resposta, origem = self._ia.responder(texto, self._ferramenta)
+            resposta, origem = self._ia.responder(texto, self._ferramenta, cancel_evt=cancel_evt)
+            if not self._voice.turno_ativo(turno_id) or origem == "Cancelado":
+                return False
             if origem != "Sem conexão":
-                self._ia.historico.extend(
-                    [
-                        {"role": "user", "content": texto},
-                        {"role": "assistant", "content": resposta[:1800]},
-                    ]
-                )
-                self._ia.historico = self._ia.historico[-12:]
+                with self._lock:
+                    self._ia.historico.extend(
+                        [
+                            {"role": "user", "content": texto},
+                            {"role": "assistant", "content": resposta[:1800]},
+                        ]
+                    )
+                    self._ia.historico = self._ia.historico[-12:]
             ms = round((time.perf_counter() - inicio) * 1000)
             self._js("aviso", "")
             self._js("mensagem", "jarvis", resposta, origem, ms)
-            if origem != "Sem conexão":
-                self._voice.falar(resposta, self.fechar if self._sair else None)
+            if origem != "Sem conexão" and self._voice.turno_ativo(turno_id):
+                self._voice.falar(resposta, self.fechar if self._sair else None, turno_id=turno_id)
             return True
         except Exception as exc:
-            self._js("mensagem", "jarvis", "Falha ao processar o pedido • " + type(exc).__name__)
+            if self._voice.turno_ativo(turno_id):
+                self._js("mensagem", "jarvis", "Falha ao processar o pedido • " + type(exc).__name__)
             return True
         finally:
-            self._lock.release()
-            self._voice.repouso()
+            with self._lock:
+                self._processando = max(0, self._processando - 1)
+            if self._voice.turno_ativo(turno_id):
+                self._voice.repouso()
 
     def fechar(self):
         self._stop.set()

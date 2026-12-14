@@ -507,13 +507,17 @@ def controlar_mouse(acao, x=None, y=None, cliques=1, scroll=0):
     pos_x = int(x) if x is not None else None
     pos_y = int(y) if y is not None else None
     alvo = (pos_x, pos_y) if (pos_x is not None and pos_y is not None) else None
-    with controle_visual(rotulo=f"J.A.R.V.I.S. • {acao_norm}", alvo=alvo):
+    tween = getattr(pyautogui, "easeOutQuad", None)
+    with controle_visual(rotulo=f"JARVIS • {acao_norm}", alvo=alvo):
         if alvo:
             overlay.atualizar_alvo(pos_x, pos_y)
+            if tween is not None:
+                pyautogui.moveTo(pos_x, pos_y, duration=0.35, tween=tween)
+            else:
+                pyautogui.moveTo(pos_x, pos_y, duration=0.35)
         if acao_norm == "mover":
             if pos_x is None or pos_y is None:
                 return "Informe coordenadas x e y para mover o mouse."
-            pyautogui.moveTo(pos_x, pos_y, duration=0.15)
             return f"Mouse movido para ({pos_x}, {pos_y})."
         if acao_norm == "clicar":
             pyautogui.click(x=pos_x, y=pos_y, clicks=max(1, int(cliques or 1)))

@@ -1,11 +1,13 @@
 """Agente inteligente de controle do Windows via Microsoft UI Automation + Visão."""
 import base64
+from collections import deque
+from difflib import SequenceMatcher
 import hashlib
 import io
 import os
+import re
 import time
 import unicodedata
-from collections import deque
 
 from PIL import Image, ImageGrab
 
@@ -14,6 +16,7 @@ from core.overlay import controle_visual, overlay
 TIPOS_INTERATIVOS = {
     "ButtonControl",
     "EditControl",
+    "GroupControl",
     "ListItemControl",
     "MenuItemControl",
     "TextControl",
@@ -25,6 +28,26 @@ TIPOS_INTERATIVOS = {
     "TreeItemControl",
 }
 
+ROTULOS_IGNORADOS_WHATSAPP = {
+    "conversas",
+    "chats",
+    "contatos",
+    "mensagens",
+    "pesquisar",
+    "resultados",
+    "arquivadas",
+    "todas",
+    "nao lidas",
+    "favoritas",
+    "grupos",
+    "status",
+    "chamadas",
+    "comunidades",
+    "configuracoes",
+    "whatsapp",
+    "nova conversa",
+}
+
 
 def _norm(texto):
     bruto = str(texto or "").strip().lower()
@@ -33,19 +56,69 @@ def _norm(texto):
     )
 
 
-def _tokens_contato(contato):
-    return [t for t in _norm(contato).split() if len(t) >= 2]
+def _chave_fonetica(texto):
+    """Normaliza acentos, remove H inicial silencioso e letras duplicadas (ex: Hallan <-> Alan)."""
+    limpo = re.sub(r"[^a-z0-9\s]+", " ", _norm(texto))
+    tokens = []
+    for tok in limpo.split():
+        t = re.sub(r"^h+", "", tok)
+        t = t.replace("ph", "f").replace("y", "i").replace("k", "c").replace("w", "v")
+        t = re.sub(r"(.)\1+", r"\1", t)
+        if t:
+            tokens.append(t)
+    return " ".join(tokens)
 
 
-def _bate_contato(candidato, contato):
-    cand = _norm(candidato)
-    alvo = _norm(contato)
-    if not cand or not alvo:
-        return False
-    if alvo in cand:
-        return True
-    tokens = _tokens_contato(contato)
-    return bool(tokens) and all(tok in cand for tok in tokens)
+def similaridade_contato(candidato, contato):
+    """Calcula score [0..1] combinando correspondência normalizada e fonética via SequenceMatcher."""
+    cand_norm = _norm(candidato)
+    alvo_norm = _norm(contato)
+    if not cand_norm or not alvo_norm:
+        return 0.0
+    if alvo_norm in cand_norm:
+        return 1.0
+
+    cand_fon = _chave_fonetica(candidato)
+    alvo_fon = _chave_fonetica(contato)
+    if alvo_fon and alvo_fon in cand_fon:
+        return 1.0
+
+    tokens_alvo = [t for t in re.sub(r"[^a-z0-9\s]+", " ", alvo_norm).split() if len(t) >= 2]
+    tokens_cand = [t for t in re.sub(r"[^a-z0-9\s]+", " ", cand_norm).split() if len(t) >= 2]
+    if not tokens_alvo or not tokens_cand:
+        return max(
+            SequenceMatcher(None, alvo_norm, cand_norm).ratio(),
+            SequenceMatcher(None, alvo_fon, cand_fon).ratio() if alvo_fon and cand_fon else 0.0,
+        )
+
+    fon_cand_tokens = [_chave_fonetica(t) for t in tokens_cand]
+    scores = []
+    for tok in tokens_alvo:
+        tok_fon = _chave_fonetica(tok)
+        melhor = 0.0
+        for tc, tcf in zip(tokens_cand, fon_cand_tokens):
+            r_raw = SequenceMatcher(None, tok, tc).ratio()
+            r_fon = SequenceMatcher(None, tok_fon, tcf).ratio() if tok_fon and tcf else 0.0
+            melhor = max(melhor, r_raw, r_fon)
+        scores.append(melhor)
+    return sum(scores) / len(scores)
+
+
+def _bate_contato(candidato, contato, limiar=0.72):
+    return similaridade_contato(candidato, contato) >= limiar
+
+
+def mover_mouse_real(x, y, rotulo=None, duration=0.35):
+    """Move o cursor REAL do Windows com aceleração suave easeOutQuad e atualiza o overlay."""
+    import pyautogui
+
+    cx, cy = int(x), int(y)
+    overlay.atualizar_alvo(cx, cy, rotulo)
+    tween = getattr(pyautogui, "easeOutQuad", None)
+    if tween is not None:
+        pyautogui.moveTo(cx, cy, duration=duration, tween=tween)
+    else:
+        pyautogui.moveTo(cx, cy, duration=duration)
 
 
 def _capturar_imagem(regiao=None):
@@ -230,12 +303,12 @@ def _pontuar_elemento(el, consulta):
     if nome == q:
         return 100
     if q in nome:
-        return 80
+        return 85
     if auto_id and q in auto_id:
-        return 65
-    tokens = [t for t in q.split() if len(t) >= 2]
-    if tokens and all(t in nome for t in tokens):
-        return 75
+        return 70
+    sim = similaridade_contato(el.get("nome", ""), consulta)
+    if sim >= 0.72:
+        return int(60 + sim * 35)
     if q == tipo or q in tipo:
         return 40
     return 0
@@ -253,12 +326,12 @@ def _encontrar_melhor_elemento(elementos, nome_ou_tipo):
 
 
 def interagir_elemento_ui(nome_ou_tipo, acao="clicar", texto="", pressionar_enter=False):
-    """Localiza elemento real via UI Automation, move cursor azul, interage e verifica mudança na tela."""
+    """Localiza elemento real via UI Automation, move cursor real do Windows, interage e verifica mudança."""
     import pyautogui
     import pyperclip
 
     acao_norm = (acao or "clicar").strip().lower()
-    rotulo = f"J.A.R.V.I.S. • {acao_norm}"
+    rotulo = f"JARVIS • {acao_norm}"
     with controle_visual(rotulo=rotulo):
         inspecao = inspecionar_janela_ativa(incluir_screenshot=False)
         elementos = inspecao.get("elementos", [])
@@ -274,8 +347,7 @@ def interagir_elemento_ui(nome_ou_tipo, acao="clicar", texto="", pressionar_ente
         regiao = inspecao.get("retangulo")
         hash_antes = _hash_tela(regiao)
 
-        overlay.atualizar_alvo(cx, cy, f"J.A.R.V.I.S. • {nome_exib[:22]}")
-        pyautogui.moveTo(cx, cy, duration=0.18)
+        mover_mouse_real(cx, cy, rotulo=f"JARVIS • {nome_exib[:18]}", duration=0.35)
 
         if acao_norm in ("clicar", "click"):
             pyautogui.click(cx, cy)
@@ -352,34 +424,83 @@ def _encontrar_campo_busca_whatsapp(elementos):
     return None
 
 
-def _encontrar_card_contato(elementos, contato):
-    # Prioriza ListItemControl (cards de conversa/resultado de busca)
-    for el in elementos:
-        if el.get("tipo") == "ListItemControl" and _bate_contato(el.get("nome", ""), contato):
-            return el
-    # Fallback para TextControl/ButtonControl dentro da lista de resultados
-    for el in elementos:
-        if el.get("tipo") in ("TextControl", "ButtonControl") and _bate_contato(el.get("nome", ""), contato):
-            return el
+def _eh_coluna_esquerda(el, retangulo):
+    if not retangulo or len(retangulo) != 4:
+        return True
+    l, t, r, b = retangulo
+    largura = max(1, r - l)
+    return el.get("x", 0) <= l + int(largura * 0.45) and el.get("y", 0) >= t + 110
+
+
+def _encontrar_card_contato(elementos, contato, retangulo=None):
+    tipos_card = ("ListItemControl", "GroupControl", "ButtonControl", "TextControl")
+    prioridade = {"ListItemControl": 3, "GroupControl": 2, "ButtonControl": 1, "TextControl": 0}
+
+    candidatos_esq = [
+        el for el in elementos
+        if el.get("tipo") in tipos_card
+        and _eh_coluna_esquerda(el, retangulo)
+        and _norm(el.get("nome", ""))
+        and _norm(el.get("nome", "")) not in ROTULOS_IGNORADOS_WHATSAPP
+    ]
+    base_busca = candidatos_esq or [
+        el for el in elementos
+        if el.get("tipo") in tipos_card
+        and _norm(el.get("nome", ""))
+        and _norm(el.get("nome", "")) not in ROTULOS_IGNORADOS_WHATSAPP
+    ]
+
+    melhor = None
+    melhor_chave = (0.0, -1)
+    for el in base_busca:
+        score = similaridade_contato(el.get("nome", ""), contato)
+        if score >= 0.72:
+            chave = (score, prioridade.get(el.get("tipo"), 0))
+            if chave > melhor_chave:
+                melhor_chave = chave
+                melhor = el
+    if melhor:
+        return melhor
+
+    # Se o WhatsApp já filtrou a busca e restou um único item na lista Conversas (coluna esquerda)
+    itens_unicos = [
+        el for el in candidatos_esq
+        if el.get("tipo") in ("ListItemControl", "GroupControl")
+        and len(_norm(el.get("nome", ""))) >= 2
+    ]
+    # Deduplica por posição vertical próxima (~24px) para evitar contar subelementos do mesmo card
+    cards_distintos = []
+    for el in sorted(itens_unicos, key=lambda e: e.get("y", 0)):
+        if not any(abs(el.get("y", 0) - c.get("y", 0)) < 24 for c in cards_distintos):
+            cards_distintos.append(el)
+    if len(cards_distintos) == 1:
+        return cards_distintos[0]
+
     return None
 
 
-def _confirmar_cabecalho_conversa(inspecao, contato):
+def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
     elementos = inspecao.get("elementos", [])
     ret = inspecao.get("retangulo")
+    alvos = [contato]
+    if nome_card and nome_card != contato:
+        alvos.append(nome_card)
+
+    def _confere(nome_el):
+        return any(_bate_contato(nome_el, a, limiar=0.72) for a in alvos)
+
     if ret and len(ret) == 4:
         l, t, r, b = ret
         largura = max(1, r - l)
         limite_x = l + int(largura * 0.24)
         limite_y = t + 200
         for el in elementos:
-            if el.get("tipo") in ("TextControl", "ButtonControl", "ListItemControl"):
+            if el.get("tipo") in ("TextControl", "ButtonControl", "GroupControl", "ListItemControl"):
                 if el.get("x", 0) >= limite_x and el.get("y", 0) <= limite_y:
-                    if _bate_contato(el.get("nome", ""), contato):
+                    if _confere(el.get("nome", "")):
                         return True
-    # Fallback geral: qualquer TextControl/ButtonControl com o nome do contato fora de EditControl
     for el in elementos:
-        if el.get("tipo") in ("TextControl", "ButtonControl") and _bate_contato(el.get("nome", ""), contato):
+        if el.get("tipo") in ("TextControl", "ButtonControl", "GroupControl") and _confere(el.get("nome", "")):
             return True
     return False
 
@@ -391,7 +512,6 @@ def _encontrar_campo_mensagem_whatsapp(elementos, retangulo=None):
             txt = _norm(f"{el.get('nome', '')} {el.get('automation_id', '')}")
             if any(p in txt for p in pistas):
                 return el
-    # Fallback: EditControl mais abaixo na parte direita da janela
     edits = [e for e in elementos if e.get("tipo") == "EditControl"]
     if edits:
         if retangulo and len(retangulo) == 4:
@@ -404,7 +524,7 @@ def _encontrar_campo_mensagem_whatsapp(elementos, retangulo=None):
 
 
 def enviar_whatsapp_inteligente(contato, mensagem, timeout_busca=3.0):
-    """Fluxo real via UI Automation: busca contato, clica no card ListItemControl, confirma cabeçalho e envia."""
+    """Fluxo real via UI Automation + correspondência fonética: busca, clica no card real, confirma cabeçalho e envia."""
     import pyautogui
     import pyperclip
 
@@ -413,7 +533,7 @@ def enviar_whatsapp_inteligente(contato, mensagem, timeout_busca=3.0):
     if not nome_contato or not texto_msg:
         return "Informe o contato e a mensagem para enviar no WhatsApp."
 
-    with controle_visual(rotulo=f"J.A.R.V.I.S. • WhatsApp: {nome_contato[:18]}"):
+    with controle_visual(rotulo=f"JARVIS • WhatsApp"):
         _focar_ou_abrir_whatsapp()
 
         # 1) Localiza campo de busca via UI Automation ou fallback Ctrl+F
@@ -421,8 +541,7 @@ def enviar_whatsapp_inteligente(contato, mensagem, timeout_busca=3.0):
         campo_busca = _encontrar_campo_busca_whatsapp(insp_inicial.get("elementos", []))
         if campo_busca:
             bx, by = int(campo_busca["x"]), int(campo_busca["y"])
-            overlay.atualizar_alvo(bx, by, "J.A.R.V.I.S. • Buscar contato")
-            pyautogui.moveTo(bx, by, duration=0.15)
+            mover_mouse_real(bx, by, rotulo="JARVIS • Buscar", duration=0.35)
             pyautogui.click(bx, by)
             time.sleep(0.15)
         else:
@@ -434,13 +553,17 @@ def enviar_whatsapp_inteligente(contato, mensagem, timeout_busca=3.0):
         time.sleep(0.06)
         pyautogui.hotkey("ctrl", "v")
 
-        # 2) Aguarda até timeout_busca (3s) pelo ListItemControl do contato
+        # 2) Aguarda até timeout_busca (3s) pelo card correspondente (com tolerância fonética/aproximada)
         card = None
         fim = time.monotonic() + float(timeout_busca)
         while time.monotonic() < fim:
             time.sleep(0.3)
             insp_busca = inspecionar_janela_ativa(incluir_screenshot=False)
-            card = _encontrar_card_contato(insp_busca.get("elementos", []), nome_contato)
+            card = _encontrar_card_contato(
+                insp_busca.get("elementos", []),
+                nome_contato,
+                retangulo=insp_busca.get("retangulo"),
+            )
             if card:
                 break
 
@@ -450,29 +573,28 @@ def enviar_whatsapp_inteligente(contato, mensagem, timeout_busca=3.0):
                 "via UI Automation. Nenhuma mensagem foi enviada por segurança."
             )
 
-        # 3) Move cursor azul até o card do contato e clica
+        # 3) Move o cursor REAL do Windows até o card do contato e clica
         cx, cy = int(card["x"]), int(card["y"])
-        overlay.atualizar_alvo(cx, cy, f"J.A.R.V.I.S. • {nome_contato[:20]}")
-        pyautogui.moveTo(cx, cy, duration=0.18)
+        nome_card = (card.get("nome") or nome_contato).strip()
+        mover_mouse_real(cx, cy, rotulo=f"JARVIS • {nome_card[:16]}", duration=0.35)
         pyautogui.click(cx, cy)
         time.sleep(0.45)
 
-        # 4) Confirma que o cabeçalho da conversa abriu com o contato certo
+        # 4) Confirma que o cabeçalho da conversa abriu com o contato certo (tolerância aproximada)
         insp_chat = inspecionar_janela_ativa(incluir_screenshot=False)
-        if not _confirmar_cabecalho_conversa(insp_chat, nome_contato):
+        if not _confirmar_cabecalho_conversa(insp_chat, nome_contato, nome_card=nome_card):
             return (
-                f"Cliquei em '{card.get('nome') or nome_contato}', mas não consegui confirmar "
+                f"Cliquei em '{nome_card}', mas não consegui confirmar "
                 f"o cabeçalho da conversa com '{nome_contato}'. Mensagem não enviada por segurança."
             )
 
-        # 5) Localiza campo de mensagem (se visível), cola e envia
+        # 5) Localiza campo de mensagem, move o mouse real, cola e envia
         campo_msg = _encontrar_campo_mensagem_whatsapp(
             insp_chat.get("elementos", []), insp_chat.get("retangulo")
         )
         if campo_msg:
             mx, my = int(campo_msg["x"]), int(campo_msg["y"])
-            overlay.atualizar_alvo(mx, my, "J.A.R.V.I.S. • Enviando...")
-            pyautogui.moveTo(mx, my, duration=0.15)
+            mover_mouse_real(mx, my, rotulo="JARVIS • Enviando", duration=0.35)
             pyautogui.click(mx, my)
             time.sleep(0.1)
 
@@ -481,4 +603,4 @@ def enviar_whatsapp_inteligente(contato, mensagem, timeout_busca=3.0):
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.12)
         pyautogui.press("enter")
-        return f"Mensagem enviada para '{nome_contato}' no WhatsApp (conversa confirmada)."
+        return f"Mensagem enviada para '{nome_card}' no WhatsApp (conversa confirmada)."
