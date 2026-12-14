@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #070b14;
+    overflow: hidden;
+    user-select: none;
+    color: #dff7ff;
+  }
+
+  .mini-pill {
+    display: none;
+    width: 100%; height: 100%;
+    background: #0a101d;
+    border: 1px solid rgba(0, 212, 255, 0.55);
+    border-radius: 24px;
+    align-items: center; justify-content: space-between;
+    padding: 0 12px; gap: 8px; cursor: pointer;
+  }
+  .mini-pill.active { display: flex; }
+  .mini-label { font-size: 12px; font-weight: 700; color: #00e5ff; letter-spacing: 0.8px; }
+
+  .main-ui { width: 100%; height: 100%; display: flex; flex-direction: column; }
+  .main-ui.hidden { display: none; }
+
+  .bar {
+    width: 100%; height: 54px;
+    background: linear-gradient(90deg, #0b1220 0%, #101a2e 100%);
+    border: 1px solid rgba(0, 212, 255, 0.35);
+    border-radius: 14px;
+    display: flex; align-items: center; gap: 6px;
+    padding: 0 10px; flex-shrink: 0;
+  }
+
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: #00d4ff; box-shadow: 0 0 10px #00d4ff;
+    animation: pulse 2s infinite; flex-shrink: 0;
+  }
+  .dot.speaking { background: #38ffd1; box-shadow: 0 0 14px #38ffd1; animation: pulseFast 0.4s infinite; }
+  .dot.thinking { background: #ffb800; box-shadow: 0 0 14px #ffb800; animation: pulseFast 0.5s infinite; }
+  .dot.listening { background: #ff3b6b; box-shadow: 0 0 14px #ff3b6b; animation: pulseFast 0.6s infinite; }
+
+  input {
+    flex: 1; background: rgba(255,255,255,0.05);
+    border: 1px solid rgba(0, 212, 255, 0.22);
+    border-radius: 9px; padding: 7px 10px;
+    color: #fff; outline: none; font-size: 13px; min-width: 0;
+  }
+  input:focus { border-color: #00d4ff; background: rgba(0, 212, 255, 0.06); }
+
+  button {
+    background: rgba(0, 212, 255, 0.12);
+    border: 1px solid rgba(0, 212, 255, 0.35);
+    color: #00d4ff; border-radius: 8px;
+    padding: 6px 8px; cursor: pointer; font-size: 11px;
+    font-weight: 600; transition: 0.2s; flex-shrink: 0;
+  }
+  button:hover { background: #00d4ff; color: #070b14; }
+  .btn-mic.on { background: rgba(255, 59, 107, 0.22); border-color: #ff3b6b; color: #ff6b8f; }
+  .btn-close { background: rgba(255, 70, 70, 0.12); border-color: rgba(255,70,70,0.35); color: #ff6b6b; }
+  .btn-close:hover { background: #ff4d4d; color: #fff; }
+
+  .jarvis-panel {
+    display: none;
+    flex-direction: column;
+    flex: 1; margin-top: 6px;
+    background: radial-gradient(circle at 50% 25%, #0e1c33 0%, #070b14 75%);
+    border: 1px solid rgba(0, 212, 255, 0.28);
+    border-radius: 16px; padding: 10px 14px 12px;
+    overflow: hidden;
+  }
+  .jarvis-panel.open { display: flex; }
+
+  .hud-top {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10px; color: #5cc8e8; letter-spacing: 1px; text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+
+  .orb-wrap { display: flex; justify-content: center; align-items: center; height: 150px; flex-shrink: 0; }
+  canvas { width: 150px; height: 150px; }
+
+  .live-box {
+    width: 100%;
+    background: rgba(0, 212, 255, 0.06);
+    border: 1px solid rgba(0, 212, 255, 0.22);
+    border-radius: 9px; padding: 5px 10px;
+    font-size: 11px; color: #7ad8ff; text-align: center;
+    margin-bottom: 8px; flex-shrink: 0;
+  }
+
+  .chat-log {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+    padding-right: 4px;
+  }
+  .chat-log::-webkit-scrollbar { width: 4px; }
+  .chat-log::-webkit-scrollbar-thumb { background: rgba(0, 212, 255, 0.3); border-radius: 4px; }
+
+  .msg {
+    font-size: 12px; line-height: 1.4; padding: 7px 10px; border-radius: 10px;
+    max-width: 92%; word-wrap: break-word;
+  }
+  .msg.user { align-self: flex-end; background: rgba(0, 212, 255, 0.14); border: 1px solid rgba(0, 212, 255, 0.28); color: #e8fbff; }
+  .msg.jarvis { align-self: flex-start; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.08); color: #bdeeff; }
+  .msg.tool { align-self: center; font-size: 10px; padding: 3px 8px; background: rgba(56, 255, 209, 0.1); color: #38ffd1; border: 1px solid rgba(56, 255, 209, 0.25); }
+
+  @keyframes pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.25); opacity: 0.6; } }
+  @keyframes pulseFast { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.45); } }
+</style>
+</head>
+<body>
+
+  <div class="mini-pill pywebview-drag-region" id="miniPill" ondblclick="restaurar()">
+    <div style="display:flex;align-items:center;gap:8px;">
+      <div class="dot" id="miniDot"></div>
+      <span class="mini-label" id="miniText">J.A.R.V.I.S.</span>
+    </div>
+    <button onclick="restaurar()">⤢</button>
+  </div>
+
+  <div class="main-ui" id="mainUI">
+    <div class="bar pywebview-drag-region">
+      <div class="dot" id="mainDot"></div>
+      <input id="cmd" type="text" placeholder="Fale ou digite para o J.A.R.V.I.S..." />
+      <button class="btn-mic" id="btnMic" onclick="toggleMic()" title="Ligar/Desligar microfone">🎙️</button>
+      <button id="btnWake" onclick="toggleWake()" title="Alternar entre Conversa Livre ou Só quando falar Jarvis">Livre</button>
+      <button onclick="toggleJarvis()">HUD</button>
+      <button onclick="minimizar()">▬</button>
+      <button class="btn-close" onclick="window.pywebview.api.fechar()">✕</button>
+    </div>
+
+    <div class="jarvis-panel" id="panel">
+      <div class="hud-top">
+        <span id="hudBrain">STARK HUD // V3</span>
+        <span id="hudStats">CPU --% | RAM --%</span>
+      </div>
+      <div class="orb-wrap">
+        <canvas id="orb" width="220" height="220"></canvas>
+      </div>
+      <div class="live-box" id="liveTranscript">Microfone desligado (clique em 🎙️ para falar)</div>
+      <div class="chat-log" id="chatLog">
+        <div class="msg jarvis">Sistemas V3 online. Criado por Gabriel. Às suas ordens, senhor.</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  let aberto = false;
+  let minimizado = false;
+  let estado = 'idle';
+  let micAtivo = false;
+  let modoWake = false;
+
+  window.setEstado = function(novoEstado) {
+    estado = novoEstado;
+    const dots = [document.getElementById('mainDot'), document.getElementById('miniDot')];
+    dots.forEach(d => {
+      d.classList.remove('speaking', 'thinking', 'listening');
+      if (estado === 'falando') d.classList.add('speaking');
+      if (estado === 'pensando') d.classList.add('thinking');
+      if (estado === 'ouvindo') d.classList.add('listening');
+    });
+    const txt = document.getElementById('miniText');
+    if (estado === 'falando') txt.innerText = 'Falando...';
+    else if (estado === 'pensando') txt.innerText = 'Pensando...';
+    else if (micAtivo) txt.innerText = 'Ouvindo...';
+    else txt.innerText = 'J.A.R.V.I.S.';
+  };
+
+  window.setTranscript = function(texto) {
+    document.getElementById('liveTranscript').innerText = texto;
+  };
+
+  window.setStats = function(txt) {
+    document.getElementById('hudStats').innerText = txt;
+  };
+
+  window.addMensagem = function(tipo, texto) {
+    const log = document.getElementById('chatLog');
+    const div = document.createElement('div');
+    div.className = 'msg ' + tipo;
+    div.innerText = texto;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+  };
+
+  window.abrirHUD = async function() {
+    if (minimizado) await restaurar(true);
+    else if (!aberto) await toggleJarvis();
+  };
+
+  async function toggleJarvis() {
+    aberto = !aberto;
+    document.getElementById('panel').classList.toggle('open', aberto);
+    await window.pywebview.api.definir_modo(aberto ? 'orbe' : 'barra');
+  }
+
+  async function minimizar() {
+    minimizado = true;
+    document.getElementById('mainUI').classList.add('hidden');
+    document.getElementById('miniPill').classList.add('active');
+    await window.pywebview.api.definir_modo('mini');
+  }
+
+  async function restaurar(abrirOrbe = false) {
+    minimizado = false;
+    document.getElementById('miniPill').classList.remove('active');
+    document.getElementById('mainUI').classList.remove('hidden');
+    if (abrirOrbe && !aberto) {
+      aberto = true;
+      document.getElementById('panel').classList.add('open');
+    }
+    await window.pywebview.api.definir_modo(aberto ? 'orbe' : 'barra');
+  }
+
+  async function toggleMic() {
+    micAtivo = !micAtivo;
+    document.getElementById('btnMic').classList.toggle('on', micAtivo);
+    await window.pywebview.api.alternar_microfone(micAtivo);
+  }
+
+  async function toggleWake() {
+    modoWake = !modoWake;
+    document.getElementById('btnWake').innerText = modoWake ? 'Só Jarvis' : 'Livre';
+    await window.pywebview.api.definir_modo_wake(modoWake);
+  }
+
+  document.getElementById('cmd').addEventListener('keydown', async (e) => {
+    if (e.key === 'Enter' && e.target.value.trim()) {
+      const texto = e.target.value.trim();
+      e.target.value = '';
+      await window.abrirHUD();
+      await window.pywebview.api.enviar_comando(texto);
+    }
+  });
+
+  // Orbe Holográfico Stark HUD
+  const canvas = document.getElementById('orb');
+  const ctx = canvas.getContext('2d');
+  const cx = 110, cy = 110;
+  const pts = Array.from({length: 110}, () => ({
+    theta: Math.random() * Math.PI * 2,
+    phi: Math.acos(2 * Math.random() - 1)
+  }));
+
+  let t = 0;
+  function draw() {
+    ctx.clearRect(0, 0, 220, 220);
+    const speed = estado === 'falando' ? 0.06 : (estado === 'pensando' ? 0.045 : 0.015);
+    t += speed;
+
+    const cor = estado === 'pensando' ? '255, 184, 0'
+              : (estado === 'falando' ? '56, 255, 209'
+              : (estado === 'ouvindo' ? '255, 59, 107' : '0, 212, 255'));
+    const amp = estado === 'falando' ? 12 : (estado === 'pensando' ? 5 : (estado === 'ouvindo' ? 4 : 2));
+
+    const g = ctx.createRadialGradient(cx, cy, 6, cx, cy, 92);
+    g.addColorStop(0, `rgba(${cor}, 0.45)`);
+    g.addColorStop(0.55, `rgba(${cor}, 0.12)`);
+    g.addColorStop(1, `rgba(${cor}, 0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, 92, 0, Math.PI * 2); ctx.fill();
+
+    ctx.save();
+    ctx.translate(cx, cy); ctx.rotate(t * 0.7);
+    ctx.strokeStyle = `rgba(${cor}, 0.5)`; ctx.lineWidth = 2;
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath(); ctx.arc(0, 0, 84, i * Math.PI / 2, i * Math.PI / 2 + 0.85); ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(cx, cy); ctx.rotate(-t * 1.2);
+    ctx.setLineDash([5, 7]);
+    ctx.strokeStyle = `rgba(${cor}, 0.65)`; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(0, 0, 68, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.strokeStyle = `rgba(${cor}, 0.9)`; ctx.lineWidth = 2;
+    for (let a = 0; a <= Math.PI * 2 + 0.1; a += 0.12) {
+      const wave = Math.sin(a * 6 + t * 5) * amp + Math.cos(a * 3 - t * 4) * (amp * 0.5);
+      const r = 48 + wave;
+      const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+      if (a === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath(); ctx.stroke();
+
+    pts.forEach(p => {
+      const r = 38 + Math.sin(t * 3 + p.phi * 4) * (amp * 0.6);
+      const x = r * Math.sin(p.phi) * Math.cos(p.theta + t);
+      const y = r * Math.cos(p.phi);
+      const z = r * Math.sin(p.phi) * Math.sin(p.theta + t);
+      const scale = (z + 80) / 130;
+      ctx.fillStyle = `rgba(${cor}, ${0.25 + scale * 0.75})`;
+      ctx.beginPath(); ctx.arc(cx + x, cy + y, 1.6 * scale, 0, Math.PI * 2); ctx.fill();
+    });
+
+    requestAnimationFrame(draw);
+  }
+  draw();
+</script>
+</body>
+</html>

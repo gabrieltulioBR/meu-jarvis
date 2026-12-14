@@ -1,0 +1,9 @@
+.venv/
+.piper/
+.uv-cache/
+__pycache__/
+*.pyc
+.env
+jarvis_memory.db
+jarvis_print.png
+

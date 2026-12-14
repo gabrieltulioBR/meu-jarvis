@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; connect-src 'self'">
+<title>J.A.R.V.I.S.</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-view="barra" data-state="idle" data-motion="vivo">
+  <header id="bar" class="glass pywebview-drag-region">
+    <div class="grip pywebview-drag-region" title="Arraste para mover o Jarvis">
+      <span class="dots"></span><span class="spark"><canvas id="barOrb" width="84" height="84" aria-hidden="true"></canvas></span>
+    </div>
+    <div class="entry">
+      <input id="cmd" type="text" autocomplete="off" maxlength="3000" placeholder="Fale ou digite para o Jarvis…" aria-label="Comando">
+      <button id="send" data-icon="arrow" title="Enviar (Enter)"></button>
+    </div>
+    <button data-icon="stop" class="stop" title="Parar fala (Esc)"></button>
+    <button id="mic" data-icon="mic" title="Ligar microfone" aria-pressed="false"></button>
+    <button id="wake" data-icon="wave" title="Alternar entre escuta livre e por nome">Livre</button>
+    <span class="divider"></span>
+    <button id="toggle" title="Abrir painel" aria-controls="hud" aria-expanded="false">HUD<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+    <button id="mini" data-icon="mini" title="Modo mini"></button>
+    <button id="close" data-icon="close" title="Fechar Jarvis"></button>
+  </header>
+
+  <section id="hud" class="glass" inert>
+    <div class="top pywebview-drag-region">
+      <strong>J.A.R.V.I.S.</strong>
+      <div class="meters">CPU <b id="cpu">—</b> <span></span> RAM <b id="ram">—</b></div>
+      <button id="profile" data-icon="speaker" title="Voz e escuta">Rápida</button>
+      <button id="settings" data-icon="settings" title="Ajustes de movimento, voz e escuta"></button>
+    </div>
+    <div class="field pywebview-drag-region" title="Arraste para mover">
+      <canvas id="orb" width="1040" height="376" aria-hidden="true"></canvas>
+    </div>
+    <div id="live" role="status"><span></span><div id="state">Em espera</div><div id="notice"></div></div>
+    <main id="history" aria-live="polite" aria-label="Histórico">
+      <div class="msg jarvis" id="welcome">Às suas ordens, senhor.</div>
+    </main>
+  </section>
+
+  <div id="pill" class="glass pywebview-drag-region">
+    <span class="spark"><canvas id="miniOrb" width="72" height="72" aria-hidden="true"></canvas></span><span id="miniState">J.A.R.V.I.S.</span>
+    <button data-icon="stop" class="stop" title="Parar fala (Esc)"></button>
+    <button id="restore" data-icon="expand" title="Restaurar"></button>
+  </div>
+
+  <dialog id="panel" class="glass" aria-labelledby="title">
+    <div class="head"><h2 id="title">Ajustes do Jarvis</h2><button data-icon="close" id="back" title="Voltar"></button></div>
+    <div class="motion-row"><span>Movimento</span>
+      <div id="movement" role="group" aria-label="Movimento">
+        <button data-speed="vivo">Vivo</button><button data-speed="suave">Suave</button><button data-speed="parado">Parado</button>
+      </div>
+    </div>
+    <div id="modes"></div>
+    <div class="testrow">
+      <button id="test" data-icon="play">Ouvir prévia</button>
+      <button class="stop" data-icon="stop" title="Parar fala"></button>
+      <p id="sampleInfo"></p>
+    </div>
+    <div class="activation">
+      <label for="listening">Ativação</label>
+      <select id="listening"><option value="livre">Conversa livre</option><option value="wake">Dizer “Jarvis” antes do comando</option></select>
+    </div>
+    <label class="local"><input type="checkbox" id="local">Transcrever só neste PC com o Vosk</label>
+    <p id="privacy"></p>
+  </dialog>
+  <script src="app.js"></script>
+  <script src="orb.js"></script>
+</body></html>

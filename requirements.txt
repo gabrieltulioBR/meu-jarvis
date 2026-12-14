@@ -1,0 +1,13 @@
+pywebview==6.2.1
+psutil==7.2.2
+openai==3.68.0
+sounddevice==0.5.6
+edge-tts==7.4.2
+ddgs==9.16.1
+keyboard==0.13.5
+Pillow==13.0.0
+vosk==0.3.45
+python-dotenv==1.2.4
+fpdf2==2.9.0
+markitdown==0.0.2
+requests==2.34.2
