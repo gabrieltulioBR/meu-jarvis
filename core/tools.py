@@ -14,6 +14,13 @@ import requests
 from PIL import ImageGrab
 
 from core.memory import salvar_memoria, listar_memorias
+from core.overlay import controle_visual, overlay
+from core.pc_agent import (
+    enviar_whatsapp_inteligente,
+    formatar_inspecao_texto,
+    inspecionar_janela_ativa,
+    interagir_elemento_ui,
+)
 
 TOOLS_SCHEMA = [
     {
@@ -45,6 +52,36 @@ TOOLS_SCHEMA = [
                     "caminho": {"type": "string", "description": "Caminho completo ou relativo à pasta do usuário (ex: Desktop/arquivo.pdf ou Downloads/planilha.xlsx)."}
                 },
                 "required": ["caminho"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspecionar_janela_ativa",
+            "description": "Lê a janela em foco via Windows UI Automation, retornando elementos interativos (botões, campos, listas, menus) com coordenadas (x, y) exatas e screenshot opcional para visão multimodal.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "incluir_screenshot": {"type": "boolean", "description": "Se True, captura screenshot redimensionada da janela ativa para análise visual.", "default": True}
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "interagir_elemento_ui",
+            "description": "Encontra um controle real na janela ativa pelo nome ou tipo via Windows UI Automation, move o cursor até o centro dele, clica ou preenche texto e confirma se a tela mudou.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "nome_ou_tipo": {"type": "string", "description": "Nome exato/parcial do elemento ou tipo UIA (ex: 'Enviar', 'Pesquisar', 'EditControl')."},
+                    "acao": {"type": "string", "enum": ["clicar", "duplo_clique", "clique_direito", "focar", "digitar"], "default": "clicar"},
+                    "texto": {"type": "string", "description": "Texto a digitar quando acao='digitar'.", "default": ""},
+                    "pressionar_enter": {"type": "boolean", "description": "Se True, aperta Enter após digitar.", "default": False}
+                },
+                "required": ["nome_ou_tipo"]
             }
         }
     },
@@ -154,10 +191,13 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "pesquisar_web",
-            "description": "Pesquisa na internet em tempo real para responder perguntas atuais ou desconhecidas.",
+            "description": "Pesquisa na internet em tempo real via DDGS e opcionalmente extrai o conteúdo em Markdown da página principal.",
             "parameters": {
                 "type": "object",
-                "properties": {"consulta": {"type": "string"}},
+                "properties": {
+                    "consulta": {"type": "string"},
+                    "extrair_conteudo": {"type": "boolean", "description": "Se True, extrai o texto principal em Markdown do primeiro resultado via DDGS.extract.", "default": False}
+                },
                 "required": ["consulta"]
             }
         }
@@ -355,13 +395,33 @@ def _apertar_tecla(vk_code, vezes=1):
         ctypes.windll.user32.keybd_event(vk_code, 0, 2, 0)
 
 
-def _buscar_web_ddg(consulta):
+def _buscar_web_ddg(consulta, extrair_conteudo=False):
     try:
         from ddgs import DDGS
-        resultados = list(DDGS().text(consulta, region="br-pt", max_results=5))
+
+        ddg = DDGS()
+        resultados = list(ddg.text(consulta, region="br-pt", max_results=5))
         if not resultados:
             return "Nenhum resultado encontrado na web."
-        return "\n".join(f"- {r.get('title', '')}: {r.get('body', '')}" for r in resultados)
+        linhas = []
+        for r in resultados:
+            titulo = r.get("title", "").strip()
+            body = r.get("body", "").strip()
+            href = r.get("href", "").strip()
+            linhas.append(f"- {titulo}: {body}" + (f" ({href})" if href else ""))
+
+        if extrair_conteudo and resultados[0].get("href") and hasattr(ddg, "extract"):
+            try:
+                ext = ddg.extract(resultados[0]["href"], fmt="text_markdown")
+                conteudo = ext.get("content", "") if isinstance(ext, dict) else str(ext or "")
+                if isinstance(conteudo, bytes):
+                    conteudo = conteudo.decode("utf-8", errors="ignore")
+                conteudo = " ".join(conteudo.split())[:1600]
+                if conteudo:
+                    linhas.append(f"\n[Resumo extraído de {resultados[0]['href']}]:\n{conteudo}")
+            except Exception:
+                pass
+        return "\n".join(linhas)
     except Exception as e:
         return f"Erro na busca web: {e}"
 
@@ -416,12 +476,13 @@ def digitar_texto(texto, pressionar_enter=False):
     texto_str = str(texto or "")
     if not texto_str:
         return "Nenhum texto informado para digitar."
-    pyperclip.copy(texto_str)
-    time.sleep(0.08)
-    pyautogui.hotkey("ctrl", "v")
-    if pressionar_enter:
+    with controle_visual(rotulo="J.A.R.V.I.S. • Digitando"):
+        pyperclip.copy(texto_str)
         time.sleep(0.08)
-        pyautogui.press("enter")
+        pyautogui.hotkey("ctrl", "v")
+        if pressionar_enter:
+            time.sleep(0.08)
+            pyautogui.press("enter")
     return "Texto digitado e enviado." if pressionar_enter else "Texto digitado na janela ativa."
 
 
@@ -431,10 +492,11 @@ def pressionar_atalho(teclas):
     lista = _normalizar_teclas(teclas)
     if not lista:
         return "Nenhuma tecla informada."
-    if len(lista) == 1:
-        pyautogui.press(lista[0])
-    else:
-        pyautogui.hotkey(*lista)
+    with controle_visual(rotulo=f"J.A.R.V.I.S. • {'+'.join(lista)}"):
+        if len(lista) == 1:
+            pyautogui.press(lista[0])
+        else:
+            pyautogui.hotkey(*lista)
     return f"Atalho {'+'.join(lista)} executado."
 
 
@@ -444,24 +506,28 @@ def controlar_mouse(acao, x=None, y=None, cliques=1, scroll=0):
     acao_norm = (acao or "").strip().lower()
     pos_x = int(x) if x is not None else None
     pos_y = int(y) if y is not None else None
-    if acao_norm == "mover":
-        if pos_x is None or pos_y is None:
-            return "Informe coordenadas x e y para mover o mouse."
-        pyautogui.moveTo(pos_x, pos_y, duration=0.15)
-        return f"Mouse movido para ({pos_x}, {pos_y})."
-    if acao_norm == "clicar":
-        pyautogui.click(x=pos_x, y=pos_y, clicks=max(1, int(cliques or 1)))
-        return "Clique executado."
-    if acao_norm == "duplo_clique":
-        pyautogui.doubleClick(x=pos_x, y=pos_y)
-        return "Duplo clique executado."
-    if acao_norm == "clique_direito":
-        pyautogui.rightClick(x=pos_x, y=pos_y)
-        return "Clique direito executado."
-    if acao_norm == "rolar":
-        pyautogui.scroll(int(scroll or 0), x=pos_x, y=pos_y)
-        return f"Rolagem de {int(scroll or 0)} executada."
-    return f"Ação de mouse desconhecida: {acao}"
+    alvo = (pos_x, pos_y) if (pos_x is not None and pos_y is not None) else None
+    with controle_visual(rotulo=f"J.A.R.V.I.S. • {acao_norm}", alvo=alvo):
+        if alvo:
+            overlay.atualizar_alvo(pos_x, pos_y)
+        if acao_norm == "mover":
+            if pos_x is None or pos_y is None:
+                return "Informe coordenadas x e y para mover o mouse."
+            pyautogui.moveTo(pos_x, pos_y, duration=0.15)
+            return f"Mouse movido para ({pos_x}, {pos_y})."
+        if acao_norm == "clicar":
+            pyautogui.click(x=pos_x, y=pos_y, clicks=max(1, int(cliques or 1)))
+            return "Clique executado."
+        if acao_norm == "duplo_clique":
+            pyautogui.doubleClick(x=pos_x, y=pos_y)
+            return "Duplo clique executado."
+        if acao_norm == "clique_direito":
+            pyautogui.rightClick(x=pos_x, y=pos_y)
+            return "Clique direito executado."
+        if acao_norm == "rolar":
+            pyautogui.scroll(int(scroll or 0), x=pos_x, y=pos_y)
+            return f"Rolagem de {int(scroll or 0)} executada."
+        return f"Ação de mouse desconhecida: {acao}"
 
 
 def focar_janela(titulo):
@@ -470,72 +536,35 @@ def focar_janela(titulo):
     termo = (titulo or "").strip()
     if not termo:
         return "Informe o título da janela para focar."
-    janelas = gw.getWindowsWithTitle(termo)
-    if not janelas:
-        alvo = termo.lower()
-        janelas = [w for w in gw.getAllWindows() if alvo in (w.title or "").lower()]
-    if not janelas:
-        return f"Janela '{termo}' não encontrada."
-    win = janelas[0]
-    try:
-        if getattr(win, "isMinimized", False):
-            win.restore()
-            time.sleep(0.15)
-        win.activate()
-    except Exception:
-        pass
-    return f"Janela '{win.title}' focada."
+    with controle_visual(rotulo=f"J.A.R.V.I.S. • {termo[:20]}"):
+        janelas = gw.getWindowsWithTitle(termo)
+        if not janelas:
+            alvo = termo.lower()
+            janelas = [w for w in gw.getAllWindows() if alvo in (w.title or "").lower()]
+        if not janelas:
+            return f"Janela '{termo}' não encontrada."
+        win = janelas[0]
+        try:
+            if getattr(win, "isMinimized", False):
+                win.restore()
+                time.sleep(0.15)
+            win.activate()
+        except Exception:
+            pass
+        return f"Janela '{win.title}' focada."
 
 
 def abrir_teclado_virtual():
-    try:
-        os.startfile("osk.exe")
-    except OSError:
-        subprocess.Popen(["osk.exe"], shell=False)
+    with controle_visual(rotulo="J.A.R.V.I.S. • Teclado"):
+        try:
+            os.startfile("osk.exe")
+        except OSError:
+            subprocess.Popen(["osk.exe"], shell=False)
     return "Teclado virtual aberto."
 
 
 def enviar_whatsapp(contato, mensagem):
-    import pyautogui
-    import pyperclip
-
-    nome_contato = str(contato or "").strip()
-    texto_msg = str(mensagem or "").strip()
-    if not nome_contato or not texto_msg:
-        return "Informe o contato e a mensagem para enviar no WhatsApp."
-
-    foco = focar_janela("WhatsApp")
-    if "não encontrada" in foco:
-        try:
-            os.startfile("whatsapp:")
-            time.sleep(1.8)
-            foco = focar_janela("WhatsApp")
-        except OSError:
-            foco = "não encontrada"
-        if "não encontrada" in foco:
-            os.startfile("https://web.whatsapp.com")
-            time.sleep(2.5)
-            focar_janela("WhatsApp")
-
-    time.sleep(0.25)
-    pyautogui.hotkey("ctrl", "f")
-    time.sleep(0.3)
-    pyautogui.hotkey("ctrl", "a")
-    pyperclip.copy(nome_contato)
-    time.sleep(0.08)
-    pyautogui.hotkey("ctrl", "v")
-    time.sleep(0.8)
-    pyautogui.press("down")
-    time.sleep(0.15)
-    pyautogui.press("enter")
-    time.sleep(0.45)
-
-    pyperclip.copy(texto_msg)
-    time.sleep(0.08)
-    pyautogui.hotkey("ctrl", "v")
-    time.sleep(0.15)
-    pyautogui.press("enter")
-    return f"Mensagem enviada para '{nome_contato}' no WhatsApp."
+    return enviar_whatsapp_inteligente(contato, mensagem)
 
 
 def executar_git_gh(comando):
@@ -694,6 +723,22 @@ def executar_ferramenta(nome, args, on_shutdown=None):
             padrao = " (padrão ABNT)" if usar_abnt else ""
             return f"PDF{padrao} criado e aberto em: {caminho}"
 
+        if nome == "inspecionar_janela_ativa":
+            with controle_visual(rotulo="J.A.R.V.I.S. • Inspecionando"):
+                dados = inspecionar_janela_ativa(
+                    incluir_screenshot=bool(args.get("incluir_screenshot", True))
+                )
+            dados["texto"] = formatar_inspecao_texto(dados)
+            return dados
+
+        if nome == "interagir_elemento_ui":
+            return interagir_elemento_ui(
+                args.get("nome_ou_tipo", ""),
+                acao=args.get("acao", "clicar"),
+                texto=args.get("texto", ""),
+                pressionar_enter=bool(args.get("pressionar_enter", False)),
+            )
+
         if nome == "digitar_texto":
             return digitar_texto(args.get("texto", ""), bool(args.get("pressionar_enter", False)))
 
@@ -722,7 +767,10 @@ def executar_ferramenta(nome, args, on_shutdown=None):
             return executar_git_gh(args.get("comando", ""))
 
         if nome == "pesquisar_web":
-            return _buscar_web_ddg(args.get("consulta", ""))
+            return _buscar_web_ddg(
+                args.get("consulta", ""),
+                extrair_conteudo=bool(args.get("extrair_conteudo", False)),
+            )
 
         elif nome == "gerenciar_memoria":
             if args.get("acao") == "salvar":

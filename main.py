@@ -26,10 +26,12 @@ def prompt():
         "de Gabriel (Bruce). Fale em português brasileiro natural, preciso e com humor seco, "
         "usando 'senhor' com moderação. Responda primeiro ao pedido, em até três frases curtas, "
         "sem markdown, salvo se pedirem detalhes. "
-        "Você tem controle completo do PC: abrir apps, digitar texto (digitar_texto), atalhos (pressionar_atalho), "
-        "mouse (controlar_mouse), focar janelas (focar_janela), teclado virtual (abrir_teclado_virtual), "
-        "enviar mensagens no WhatsApp (enviar_whatsapp), rodar comandos git/gh (executar_git_gh), "
-        "ler arquivos (ler_arquivo) e criar PDFs com normas ABNT (criar_pdf). "
+        "Você controla o PC de forma inteligente em múltiplas etapas (observar -> agir -> verificar -> concluir): "
+        "prefira 'inspecionar_janela_ativa' e 'interagir_elemento_ui' (Windows UI Automation + visão) em vez de cliques cegos. "
+        "Para WhatsApp use 'enviar_whatsapp'. Você também pode abrir apps, digitar texto (digitar_texto), "
+        "usar atalhos (pressionar_atalho), mover/clicar/rolar mouse (controlar_mouse), focar janelas (focar_janela), "
+        "abrir teclado virtual (abrir_teclado_virtual), rodar git/gh (executar_git_gh), ler arquivos (ler_arquivo) "
+        "e criar PDFs nas normas ABNT (criar_pdf). "
         "Quando pedirem para criar PDF, trabalho, redação ou múltiplas páginas, gere IMEDIATAMENTE "
         "todo o conteúdo completo de todas as páginas solicitadas e chame 'criar_pdf' (com abnt=True por padrão), sem fazer perguntas. "
         "Consulte pesquisar_web para dados atuais. "
@@ -40,6 +42,8 @@ def prompt():
 
 
 class Cerebro:
+    MAX_PASSOS_AGENTE = 8
+
     def __init__(self):
         self.clientes = {}
         self.aguardar = {}
@@ -49,7 +53,7 @@ class Cerebro:
         if nome not in self.clientes:
             from openai import OpenAI
             url, key, timeout = {
-                "Groq": ("https://api.groq.com/openai/v1", os.getenv("GROQ_API_KEY"), 12),
+                "Groq": ("https://api.groq.com/openai/v1", os.getenv("GROQ_API_KEY"), 15),
                 "NVIDIA": ("https://integrate.api.nvidia.com/v1", os.getenv("NVIDIA_API_KEY"), 25),
                 "OpenRouter": ("https://openrouter.ai/api/v1", os.getenv("OPENROUTER_API_KEY"), 25),
                 "Ollama": (os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"), "ollama", 30),
@@ -73,6 +77,15 @@ class Cerebro:
         ]
 
     @staticmethod
+    def _modelo_visao(nome):
+        return {
+            "Groq": os.getenv("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct"),
+            "NVIDIA": os.getenv("NVIDIA_VISION_MODEL", "meta/llama-3.2-11b-vision-instruct"),
+            "OpenRouter": os.getenv("OPENROUTER_VISION_MODEL", "openrouter/free"),
+            "Ollama": None,
+        }.get(nome)
+
+    @staticmethod
     def _eh_pedido_documento(texto):
         t = (texto or "").lower()
         gatilhos = (
@@ -81,6 +94,29 @@ class Cerebro:
             "páginas", "paginas", "dissertação", "dissertacao"
         )
         return any(g in t for g in gatilhos)
+
+    @staticmethod
+    def _normalizar_mensagens_texto(mensagens):
+        limpas = []
+        for m in mensagens:
+            conteudo = m.get("content")
+            if isinstance(conteudo, list):
+                partes = [p.get("text", "") for p in conteudo if isinstance(p, dict) and p.get("type") == "text"]
+                limpas.append({**m, "content": " ".join(p for p in partes if p)})
+            else:
+                limpas.append(m)
+        return limpas
+
+    @staticmethod
+    def _extrair_resultado_ferramenta(bruto):
+        if isinstance(bruto, dict):
+            screenshot_b64 = bruto.get("screenshot_b64")
+            texto_res = bruto.get("texto")
+            if not texto_res:
+                sem_img = {k: v for k, v in bruto.items() if k != "screenshot_b64"}
+                texto_res = json.dumps(sem_img, ensure_ascii=False)
+            return str(texto_res), screenshot_b64
+        return str(bruto), None
 
     def responder(self, texto, executar):
         local = direto(texto, executar)
@@ -94,12 +130,21 @@ class Cerebro:
                 "de todas as páginas e seções pedidas (use '#' para títulos/seções e parágrafos bem desenvolvidos) "
                 "antes de invocar 'criar_pdf' com abnt=True. Não abrevie nem omita páginas."
             )
-        mensagens = [
+        mensagens_base = [
             {"role": "system", "content": sys_prompt},
             *self.historico[-12:],
             {"role": "user", "content": texto},
         ]
-        max_tokens = 4096 if pedido_doc else 900
+        max_tokens_inicial = 4096 if pedido_doc else 900
+        atalhos_diretos = {
+            "abrir_app",
+            "status_pc",
+            "controlar_midia",
+            "tirar_print",
+            "criar_pdf",
+            "abrir_teclado_virtual",
+        }
+
         for nome, modelo in self._escolher_fila(texto):
             if time.monotonic() < self.aguardar.get(nome, 0):
                 continue
@@ -107,23 +152,48 @@ class Cerebro:
             if not cliente:
                 continue
             resultados = []
+            conversa = list(mensagens_base)
+            usar_visao = False
             try:
-                args = dict(model=modelo, messages=mensagens, temperature=0.4, max_tokens=max_tokens)
-                if nome == "NVIDIA":
-                    args["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
-                if nome == "Ollama":
-                    args["messages"] = [
-                        dict(
-                            mensagens[0],
-                            content=mensagens[0]["content"]
-                            + "\nNesta conversa você não tem ferramentas. Não afirme ter executado ações.",
-                        ),
-                        *mensagens[1:],
-                    ]
-                else:
-                    args.update(tools=TOOLS_SCHEMA, tool_choice="auto")
-                msg = cliente.chat.completions.create(**args).choices[0].message
-                if msg.tool_calls:
+                for passo in range(1, self.MAX_PASSOS_AGENTE + 1):
+                    modelo_passo = modelo
+                    mensagens_envio = conversa
+                    if usar_visao:
+                        modelo_v = self._modelo_visao(nome)
+                        if modelo_v:
+                            modelo_passo = modelo_v
+                        else:
+                            mensagens_envio = self._normalizar_mensagens_texto(conversa)
+
+                    args = dict(
+                        model=modelo_passo,
+                        messages=mensagens_envio,
+                        temperature=0.4,
+                        max_tokens=max_tokens_inicial if passo == 1 else 600,
+                    )
+                    if nome == "NVIDIA" and not usar_visao:
+                        args["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+
+                    if nome == "Ollama":
+                        limpas = self._normalizar_mensagens_texto(mensagens_envio)
+                        args["messages"] = [
+                            dict(
+                                limpas[0],
+                                content=limpas[0]["content"]
+                                + "\nNesta conversa você não tem ferramentas. Não afirme ter executado ações.",
+                            ),
+                            *limpas[1:],
+                        ]
+                    elif passo < self.MAX_PASSOS_AGENTE:
+                        args.update(tools=TOOLS_SCHEMA, tool_choice="auto")
+
+                    msg = cliente.chat.completions.create(**args).choices[0].message
+                    if not getattr(msg, "tool_calls", None):
+                        resposta = (msg.content or "").strip()
+                        if resposta:
+                            return resposta, nome
+                        break
+
                     chamadas = msg.tool_calls[:5]
                     pedidos = []
                     for c in chamadas:
@@ -132,8 +202,8 @@ class Cerebro:
                         except ValueError:
                             valores = {}
                         pedidos.append((c.function.name, valores))
-                    retorno = [
-                        *mensagens,
+
+                    conversa.append(
                         {
                             "role": "assistant",
                             "content": msg.content or "",
@@ -148,37 +218,47 @@ class Cerebro:
                                 }
                                 for c in chamadas
                             ],
-                        },
-                    ]
+                        }
+                    )
+
+                    ultima_imagem = None
                     for c, (f, valores) in zip(chamadas, pedidos):
-                        resultado = str(executar(f, valores))
-                        resultados.append(resultado)
+                        bruto = executar(f, valores)
+                        texto_res, img_b64 = self._extrair_resultado_ferramenta(bruto)
+                        resultados.append(texto_res)
+                        if img_b64:
+                            ultima_imagem = img_b64
                         if f == "desligar_jarvis":
                             return "Desligando.", "PC"
-                        if resultado == "Operação cancelada.":
-                            return resultado, "PC"
-                        retorno.append({"role": "tool", "tool_call_id": c.id, "content": resultado[:4000]})
-                    if len(pedidos) == 1 and pedidos[0][0] in (
-                        "abrir_app",
-                        "status_pc",
-                        "controlar_midia",
-                        "tirar_print",
-                        "criar_pdf",
-                        "abrir_teclado_virtual",
-                        "digitar_texto",
-                        "pressionar_atalho",
-                        "controlar_mouse",
-                        "focar_janela",
-                        "enviar_whatsapp",
-                    ):
+                        if texto_res == "Operação cancelada.":
+                            return texto_res, "PC"
+                        conversa.append(
+                            {"role": "tool", "tool_call_id": c.id, "content": texto_res[:4000]}
+                        )
+
+                    if passo == 1 and len(pedidos) == 1 and pedidos[0][0] in atalhos_diretos:
                         return resultados[0], "PC"
-                    args.pop("tools", None)
-                    args.pop("tool_choice", None)
-                    args.update(messages=retorno, max_tokens=320)
-                    msg = cliente.chat.completions.create(**args).choices[0].message
-                resposta = (msg.content or "").strip()
-                if resposta:
-                    return resposta, nome
+
+                    if ultima_imagem:
+                        usar_visao = True
+                        conversa.append(
+                            {
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": (
+                                            "Screenshot da janela ativa capturada nesta etapa. "
+                                            "Use a imagem e os controles UIA acima para decidir o próximo passo ou concluir."
+                                        ),
+                                    },
+                                    {
+                                        "type": "image_url",
+                                        "image_url": {"url": f"data:image/jpeg;base64,{ultima_imagem}"},
+                                    },
+                                ],
+                            }
+                        )
             except Exception as exc:
                 self.aguardar[nome] = time.monotonic() + 30
                 print(nome, type(exc).__name__)

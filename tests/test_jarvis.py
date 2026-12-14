@@ -5,16 +5,37 @@ import threading
 import time
 import unittest
 import wave
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 from core.commands import direto
 from core.kokoro_tts import gerar_kokoro_wav, resetar_estado_kokoro
+from core.overlay import (
+    CLICK_THROUGH_FLAGS,
+    GWL_EXSTYLE,
+    JarvisOverlay,
+    WS_EX_LAYERED,
+    WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
+    aplicar_click_through,
+    controle_visual,
+    overlay,
+)
+from core.pc_agent import (
+    enviar_whatsapp_inteligente,
+    formatar_inspecao_texto,
+    inspecionar_janela_ativa,
+    interagir_elemento_ui,
+)
 from core.speech import HELLO, PREVIEW, Sintese, limpar, quebrar_frases
 from core.tools import (
     TOOLS_SCHEMA,
     _abrir_via_startapps,
+    _buscar_web_ddg,
     _gerar_pdf_fpdf,
     _ler_arquivo_markitdown,
     controlar_mouse,
@@ -27,7 +48,33 @@ from core.voice import VoiceEngine, WAKE
 from main import Cerebro, JarvisAPI
 
 
+class _FakeRect:
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top, self.right, self.bottom = left, top, right, bottom
+
+
+class _FakeCtrl:
+    def __init__(self, tipo, nome, rect, children=None, auto_id="", classe="", offscreen=False):
+        self.ControlTypeName = tipo
+        self.Name = nome
+        self.BoundingRectangle = rect
+        self._children = children or []
+        self.AutomationId = auto_id
+        self.ClassName = classe
+        self.IsOffscreen = offscreen
+
+    def GetChildren(self):
+        return self._children
+
+
 class Teste(unittest.TestCase):
+    def setUp(self):
+        self._env_patch = patch.dict(os.environ, {"JARVIS_NO_OVERLAY": "1"})
+        self._env_patch.start()
+
+    def tearDown(self):
+        self._env_patch.stop()
+
     def test_local(self):
         executar = Mock(return_value="ok")
         self.assertEqual(direto("Jarvis!", executar), HELLO)
@@ -84,7 +131,6 @@ class Teste(unittest.TestCase):
         resetar_estado_kokoro()
         with patch("core.kokoro_tts.kokoro_runtime_disponivel", return_value=False):
             self.assertFalse(gerar_kokoro_wav("Teste", "out.wav", "M"))
-            # Segunda chamada retorna False imediatamente sem tentar novamente
             self.assertFalse(gerar_kokoro_wav("Teste 2", "out2.wav", "M"))
         resetar_estado_kokoro()
 
@@ -110,6 +156,8 @@ class Teste(unittest.TestCase):
     def test_tools_schema_novas_ferramentas(self):
         nomes = {t["function"]["name"] for t in TOOLS_SCHEMA}
         esperadas = {
+            "inspecionar_janela_ativa",
+            "interagir_elemento_ui",
             "digitar_texto",
             "pressionar_atalho",
             "controlar_mouse",
@@ -118,8 +166,134 @@ class Teste(unittest.TestCase):
             "enviar_whatsapp",
             "executar_git_gh",
             "criar_pdf",
+            "pesquisar_web",
         }
         self.assertTrue(esperadas.issubset(nomes))
+
+    def test_overlay_click_through_e_lifecycle(self):
+        fake_user32 = Mock()
+        fake_user32.GetWindowLongW.return_value = 0x00000100
+        with patch("core.overlay.ctypes.windll", NS(user32=fake_user32)):
+            novo = aplicar_click_through(12345)
+        esperado = (
+            0x00000100
+            | WS_EX_LAYERED
+            | WS_EX_TRANSPARENT
+            | WS_EX_TOPMOST
+            | WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE
+        )
+        self.assertEqual(novo, esperado)
+        self.assertEqual(novo & CLICK_THROUGH_FLAGS, CLICK_THROUGH_FLAGS)
+        fake_user32.SetWindowLongW.assert_called_once_with(12345, GWL_EXSTYLE, esperado)
+
+        ov = JarvisOverlay()
+        self.assertFalse(ov.ativo)
+        ov.ativar("J.A.R.V.I.S. • Teste", alvo=(300, 400))
+        self.assertTrue(ov.ativo)
+        ov.atualizar_alvo(500, 200, "J.A.R.V.I.S. • Clicando")
+        ov.desativar()
+        self.assertFalse(ov.ativo)
+
+        # Garante desligamento automático mesmo em caso de exceção
+        try:
+            with controle_visual("J.A.R.V.I.S. • Erro"):
+                self.assertTrue(overlay.ativo)
+                raise RuntimeError("falha simulada")
+        except RuntimeError:
+            pass
+        self.assertFalse(overlay.ativo)
+
+    def test_inspecao_uia_e_interacao(self):
+        btn_enviar = _FakeCtrl("ButtonControl", "Enviar", _FakeRect(800, 500, 900, 540))
+        edt_busca = _FakeCtrl("EditControl", "Pesquisar", _FakeRect(100, 80, 340, 120))
+        item_alan = _FakeCtrl("ListItemControl", "Alan Anderson", _FakeRect(80, 160, 340, 220))
+        janela_fake = _FakeCtrl(
+            "WindowControl",
+            "WhatsApp",
+            _FakeRect(0, 0, 1200, 800),
+            children=[edt_busca, item_alan, btn_enviar],
+            classe="ApplicationFrameWindow",
+        )
+        fake_auto = NS(
+            UIAutomationInitializerInThread=lambda debug=False: nullcontext(),
+            GetForegroundControl=lambda: janela_fake,
+        )
+        with patch.dict("sys.modules", {"uiautomation": fake_auto}), \
+             patch("core.pc_agent.capturar_screenshot_b64", return_value="BASE64FAKE"):
+            dados = inspecionar_janela_ativa(incluir_screenshot=True)
+
+        self.assertEqual(dados["janela"], "WhatsApp")
+        self.assertEqual(dados["total_elementos"], 3)
+        self.assertEqual(dados["screenshot_b64"], "BASE64FAKE")
+        by_name = {e["nome"]: e for e in dados["elementos"]}
+        self.assertEqual((by_name["Enviar"]["x"], by_name["Enviar"]["y"]), (850, 520))
+        txt = formatar_inspecao_texto(dados)
+        self.assertIn("[ButtonControl] 'Enviar' -> (850, 520)", txt)
+
+        with patch("core.pc_agent.inspecionar_janela_ativa", return_value=dados), \
+             patch("core.pc_agent._hash_tela", side_effect=["hash_antes", "hash_depois"]), \
+             patch("pyautogui.moveTo") as mock_move, \
+             patch("pyautogui.click") as mock_click, \
+             patch("core.pc_agent.time.sleep"):
+            res = interagir_elemento_ui("Enviar", acao="clicar")
+        mock_move.assert_called_once_with(850, 520, duration=0.18)
+        mock_click.assert_called_once_with(850, 520)
+        self.assertIn("Tela atualizada", res)
+
+    def test_enviar_whatsapp_inteligente_uia(self):
+        insp_inicial = {
+            "janela": "WhatsApp",
+            "retangulo": [0, 0, 1200, 800],
+            "elementos": [
+                {"tipo": "EditControl", "nome": "Pesquisar ou começar nova conversa", "automation_id": "SearchBox", "x": 180, "y": 95},
+            ],
+        }
+        insp_busca = {
+            "janela": "WhatsApp",
+            "retangulo": [0, 0, 1200, 800],
+            "elementos": [
+                {"tipo": "ListItemControl", "nome": "Alan Anderson • Online", "automation_id": "", "x": 190, "y": 210},
+            ],
+        }
+        insp_chat = {
+            "janela": "WhatsApp",
+            "retangulo": [0, 0, 1200, 800],
+            "elementos": [
+                {"tipo": "TextControl", "nome": "Alan Anderson", "automation_id": "HeaderTitle", "x": 520, "y": 60},
+                {"tipo": "EditControl", "nome": "Digite uma mensagem", "automation_id": "InputBar", "x": 650, "y": 740},
+            ],
+        }
+        with patch("core.pc_agent._focar_ou_abrir_whatsapp", return_value=True), \
+             patch("core.pc_agent.inspecionar_janela_ativa", side_effect=[insp_inicial, insp_busca, insp_chat]), \
+             patch("pyperclip.copy") as mock_copy, \
+             patch("pyautogui.moveTo") as mock_move, \
+             patch("pyautogui.click") as mock_click, \
+             patch("pyautogui.hotkey") as mock_hotkey, \
+             patch("pyautogui.press") as mock_press, \
+             patch("core.pc_agent.time.sleep"):
+            res = enviar_whatsapp("Alan Anderson", "Fala Alan, tudo bem?")
+
+        self.assertIn("conversa confirmada", res)
+        mock_copy.assert_any_call("Alan Anderson")
+        mock_copy.assert_any_call("Fala Alan, tudo bem?")
+        mock_click.assert_any_call(190, 210)
+        mock_click.assert_any_call(650, 740)
+        mock_hotkey.assert_any_call("ctrl", "v")
+        mock_press.assert_called_with("enter")
+        self.assertGreaterEqual(mock_move.call_count, 3)
+
+        # Trava de segurança: contato não aparece nos resultados -> não envia nada
+        vazio = {"janela": "WhatsApp", "retangulo": [0, 0, 1200, 800], "elementos": []}
+        with patch("core.pc_agent._focar_ou_abrir_whatsapp", return_value=True), \
+             patch("core.pc_agent.inspecionar_janela_ativa", return_value=vazio), \
+             patch("pyperclip.copy"), \
+             patch("pyautogui.hotkey"), \
+             patch("pyautogui.press") as mock_press_err, \
+             patch("core.pc_agent.time.sleep"):
+            res_err = enviar_whatsapp_inteligente("Contato Inexistente", "Oi", timeout_busca=0.05)
+        self.assertIn("Nenhuma mensagem foi enviada", res_err)
+        mock_press_err.assert_not_called()
 
     def test_digitar_texto(self):
         with patch("pyperclip.copy") as mock_copy, \
@@ -143,20 +317,17 @@ class Teste(unittest.TestCase):
             controlar_mouse("rolar", scroll=-240)
             mock_scroll.assert_called_once_with(-240, x=None, y=None)
 
-    def test_enviar_whatsapp(self):
-        with patch("core.tools.focar_janela", return_value="Janela 'WhatsApp' focada.") as mock_foco, \
-             patch("pyperclip.copy") as mock_copy, \
-             patch("pyautogui.hotkey") as mock_hotkey, \
-             patch("pyautogui.press") as mock_press, \
-             patch("core.tools.time.sleep"):
-            res = enviar_whatsapp("Alan Santos", "Olá Alan, tudo certo?")
-            mock_foco.assert_called_once_with("WhatsApp")
-            mock_hotkey.assert_any_call("ctrl", "f")
-            mock_hotkey.assert_any_call("ctrl", "v")
-            mock_copy.assert_any_call("Alan Santos")
-            mock_copy.assert_any_call("Olá Alan, tudo certo?")
-            mock_press.assert_any_call("enter")
-            self.assertIn("Alan Santos", res)
+    def test_pesquisar_web_ddgs_extract(self):
+        fake_ddg = Mock()
+        fake_ddg.text.return_value = [
+            {"title": "Python 3.15", "body": "Novidades do Python", "href": "https://exemplo.org/py"}
+        ]
+        fake_ddg.extract.return_value = {"content": "Texto extraído em markdown limpo."}
+        with patch("ddgs.DDGS", return_value=fake_ddg):
+            out = _buscar_web_ddg("Python 3.15", extrair_conteudo=True)
+        self.assertIn("Python 3.15", out)
+        self.assertIn("Texto extraído em markdown limpo.", out)
+        fake_ddg.extract.assert_called_once_with("https://exemplo.org/py", fmt="text_markdown")
 
     def test_executar_git_gh_seguranca(self):
         self.assertIn("Apenas comandos", executar_git_gh("rm -rf /"))
@@ -240,14 +411,12 @@ class Teste(unittest.TestCase):
         api = JarvisAPI()
         api._window = Mock()
         api._window.create_confirmation_dialog.return_value = False
-        # No modo autônomo (padrão de preferencias.json), executa direto sem diálogo
         self.assertTrue(api._modo_autonomo)
         with patch("main.executar_ferramenta", return_value="OK") as tool:
             self.assertEqual(api._ferramenta("executar_powershell", {"comando": "Get-Date"}), "OK")
             tool.assert_called_once()
             api._window.create_confirmation_dialog.assert_not_called()
 
-        # Quando modo_autonomo está desligado, exige confirmação
         api._modo_autonomo = False
         with patch("main.executar_ferramenta") as tool:
             self.assertEqual(
@@ -256,6 +425,38 @@ class Teste(unittest.TestCase):
             )
             api._ferramenta("gerenciar_sistema_arquivos", {"operacao": "apagar", "local": "desktop"})
             tool.assert_not_called()
+
+    @patch("main.prompt", return_value="teste")
+    def test_cerebro_loop_multietapas_e_visao(self, _):
+        brain = Cerebro()
+        c = Mock()
+        brain.cliente = Mock(return_value=c)
+        tc1 = NS(id="1", function=NS(name="inspecionar_janela_ativa", arguments='{"incluir_screenshot": true}'))
+        tc2 = NS(id="2", function=NS(name="interagir_elemento_ui", arguments='{"nome_ou_tipo": "Enviar", "acao": "clicar"}'))
+        c.chat.completions.create.side_effect = [
+            NS(choices=[NS(message=NS(content="", tool_calls=[tc1]))]),
+            NS(choices=[NS(message=NS(content="", tool_calls=[tc2]))]),
+            NS(choices=[NS(message=NS(content="Cliquei em Enviar e confirmei a atualização.", tool_calls=None))]),
+        ]
+
+        def fake_exec(nome, args):
+            if nome == "inspecionar_janela_ativa":
+                return {"texto": "Janela ativa: 'App'\n1. [ButtonControl] 'Enviar' -> (100, 200)", "screenshot_b64": "IMG_B64"}
+            return "Ação 'clicar' executada em [ButtonControl] 'Enviar' em (100, 200). Tela atualizada."
+
+        resposta, origem = brain.responder("Veja a tela e clique em Enviar", fake_exec)
+        self.assertEqual(origem, "Groq")
+        self.assertIn("Enviar", resposta)
+        self.assertEqual(c.chat.completions.create.call_count, 3)
+        # Passo 2 deve usar modelo de visão e conter payload image_url
+        chamada_passo2 = c.chat.completions.create.call_args_list[1].kwargs
+        self.assertEqual(chamada_passo2["model"], "meta-llama/llama-4-scout-17b-16e-instruct")
+        tem_img = any(
+            isinstance(m.get("content"), list)
+            and any(p.get("type") == "image_url" for p in m["content"])
+            for m in chamada_passo2["messages"]
+        )
+        self.assertTrue(tem_img)
 
     @patch("main.prompt", return_value="teste")
     def test_cerebro_documento_4096_tokens(self, _):
