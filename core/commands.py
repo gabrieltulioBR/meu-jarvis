@@ -39,6 +39,8 @@ def direto(texto, executar):
         return executar("status_pc", {})
     if t in ("tirar print", "tire um print", "tira um print", "tirar um print", "capturar tela"):
         return executar("tirar_print", {})
+    if t in ("abrir teclado virtual", "abra o teclado virtual", "teclado virtual", "teclado na tela"):
+        return executar("abrir_teclado_virtual", {})
     if t in ("desligar jarvis", "fechar jarvis", "encerrar jarvis", "desligue jarvis", "encerrar assistente"):
         executar("desligar_jarvis", {})
         return "Desligando."

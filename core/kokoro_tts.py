@@ -1,6 +1,7 @@
+import importlib.util
 import os
-import sys
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -13,10 +14,52 @@ if os.path.isdir(ESPEAK_WIN) and ESPEAK_WIN not in os.environ.get("PATH", ""):
     os.environ["PATH"] = ESPEAK_WIN + os.pathsep + os.environ.get("PATH", "")
 
 _voice_instance = None
+_kokoro_falhou_sessao = False
+_runtime_disponivel_cache = None
+
+
+def resetar_estado_kokoro():
+    global _voice_instance, _kokoro_falhou_sessao, _runtime_disponivel_cache
+    _voice_instance = None
+    _kokoro_falhou_sessao = False
+    _runtime_disponivel_cache = None
+
+
+def _piper_tem_deps_kokoro() -> bool:
+    py_alt = ROOT / ".piper" / "Scripts" / "python.exe"
+    speak_py = KOKORO_DIR / "speak.py"
+    site_pkgs = ROOT / ".piper" / "Lib" / "site-packages"
+    if not (py_alt.is_file() and speak_py.is_file() and site_pkgs.is_dir()):
+        return False
+    obrigatorios = ("onnxruntime", "soundfile", "numpy")
+    return all(
+        (site_pkgs / mod).exists() or (site_pkgs / f"{mod}.py").exists()
+        for mod in obrigatorios
+    )
+
+
+def kokoro_runtime_disponivel() -> bool:
+    global _runtime_disponivel_cache
+    if _kokoro_falhou_sessao:
+        return False
+    if _runtime_disponivel_cache is not None:
+        return _runtime_disponivel_cache
+    direto_ok = (
+        importlib.util.find_spec("soundfile") is not None
+        and importlib.util.find_spec("onnxruntime") is not None
+    )
+    _runtime_disponivel_cache = direto_ok or _piper_tem_deps_kokoro()
+    return _runtime_disponivel_cache
 
 
 def kokoro_instalado() -> bool:
-    return MODEL_ONNX.is_file() and MODEL_ONNX.stat().st_size > 1_000_000
+    if _kokoro_falhou_sessao:
+        return False
+    return (
+        MODEL_ONNX.is_file()
+        and MODEL_ONNX.stat().st_size > 1_000_000
+        and kokoro_runtime_disponivel()
+    )
 
 
 def _obter_voice_direta():
@@ -29,6 +72,7 @@ def _obter_voice_direta():
     try:
         os.chdir(str(KOKORO_DIR))
         from tiny_voca_ptbr import Voice
+
         _voice_instance = Voice()
         return _voice_instance
     finally:
@@ -36,38 +80,55 @@ def _obter_voice_direta():
 
 
 def gerar_kokoro_wav(texto: str, destino_wav: str, genero: str = "M") -> bool:
-    if not kokoro_instalado() or not (texto or "").strip():
+    global _kokoro_falhou_sessao
+    if _kokoro_falhou_sessao or not (texto or "").strip():
         return False
+    if not (MODEL_ONNX.is_file() and MODEL_ONNX.stat().st_size > 1_000_000):
+        _kokoro_falhou_sessao = True
+        return False
+    if not kokoro_runtime_disponivel():
+        _kokoro_falhou_sessao = True
+        return False
+
     genero = "F" if str(genero).upper().startswith("F") else "M"
     destino = str(Path(destino_wav).resolve())
     os.makedirs(os.path.dirname(destino), exist_ok=True)
 
     # Tentativa 1: execução direta em memória (mais rápida, >30x tempo real)
-    try:
-        import soundfile as sf
-        voice = _obter_voice_direta()
-        audio, _ = voice.speak(texto.strip(), genero)
-        sf.write(destino, audio, 24000, subtype="PCM_16")
-        return os.path.isfile(destino) and os.path.getsize(destino) > 500
-    except Exception:
-        pass
-
-    # Tentativa 2: fallback via ambiente Python 3.12 (.piper) caso o .venv 3.15 não tenha wheel ONNX
-    py_alt = ROOT / ".piper" / "Scripts" / "python.exe"
-    speak_py = KOKORO_DIR / "speak.py"
-    if py_alt.is_file() and speak_py.is_file():
+    if (
+        importlib.util.find_spec("soundfile") is not None
+        and importlib.util.find_spec("onnxruntime") is not None
+    ):
         try:
-            env = os.environ.copy()
+            import soundfile as sf
+
+            voice = _obter_voice_direta()
+            audio, _ = voice.speak(texto.strip(), genero)
+            sf.write(destino, audio, 24000, subtype="PCM_16")
+            if os.path.isfile(destino) and os.path.getsize(destino) > 500:
+                return True
+        except Exception:
+            pass
+
+    # Tentativa 2: fallback via Python 3.12 (.piper) somente se as libs ONNX existirem
+    if _piper_tem_deps_kokoro():
+        py_alt = ROOT / ".piper" / "Scripts" / "python.exe"
+        speak_py = KOKORO_DIR / "speak.py"
+        try:
             res = subprocess.run(
                 [str(py_alt), str(speak_py), "--text", texto.strip(), "--voice", genero, "--output", destino],
                 cwd=str(KOKORO_DIR),
-                env=env,
+                env=os.environ.copy(),
                 capture_output=True,
                 text=True,
                 timeout=25,
-                creationflags=subprocess.CREATE_NO_WINDOW
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
-            return res.returncode == 0 and os.path.isfile(destino) and os.path.getsize(destino) > 500
+            if res.returncode == 0 and os.path.isfile(destino) and os.path.getsize(destino) > 500:
+                return True
         except Exception:
             pass
+
+    # Desativa Kokoro pelo resto da sessão para não repetir falhas/latência
+    _kokoro_falhou_sessao = True
     return False

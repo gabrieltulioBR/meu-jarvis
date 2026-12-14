@@ -1,10 +1,11 @@
 import os
 import re
-import html
 import glob
 import json
+import shlex
 import shutil
 import ctypes
+import time
 import subprocess
 import urllib.parse
 from pathlib import Path
@@ -19,14 +20,15 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "criar_pdf",
-            "description": "Gera um arquivo PDF formatado em português com título e conteúdo e abre na tela imediatamente.",
+            "description": "Gera um arquivo PDF formatado em português (com suporte nativo às normas ABNT NBR 14724) com título e conteúdo completo e abre na tela imediatamente.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "titulo": {"type": "string", "description": "Título principal do documento PDF."},
-                    "conteudo": {"type": "string", "description": "Conteúdo completo do PDF (use # para subtítulos e - para tópicos)."},
-                    "nome_arquivo": {"type": "string", "description": "Nome do arquivo PDF (ex: relatorio.pdf)."},
-                    "local": {"type": "string", "description": "'desktop', 'documentos', 'downloads' ou caminho completo.", "default": "desktop"}
+                    "conteudo": {"type": "string", "description": "Conteúdo completo de todas as páginas do PDF (use # para títulos/seções e - para tópicos)."},
+                    "nome_arquivo": {"type": "string", "description": "Nome do arquivo PDF (ex: trabalho_abnt.pdf)."},
+                    "local": {"type": "string", "description": "'desktop', 'documentos', 'downloads' ou caminho completo.", "default": "desktop"},
+                    "abnt": {"type": "boolean", "description": "Aplica normas ABNT NBR 14724 (margens 3cm/2cm, fonte 12pt, espaçamento 1,5, recuo 1,25cm e numeração de página no canto superior direito).", "default": True}
                 },
                 "required": ["titulo", "conteudo", "nome_arquivo"]
             }
@@ -43,6 +45,108 @@ TOOLS_SCHEMA = [
                     "caminho": {"type": "string", "description": "Caminho completo ou relativo à pasta do usuário (ex: Desktop/arquivo.pdf ou Downloads/planilha.xlsx)."}
                 },
                 "required": ["caminho"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "digitar_texto",
+            "description": "Digita qualquer texto na janela ativa preservando acentos PT-BR (via área de transferência + Ctrl+V) e opcionalmente aperta Enter.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "texto": {"type": "string", "description": "Texto exato a digitar/colar."},
+                    "pressionar_enter": {"type": "boolean", "description": "Se True, pressiona Enter após colar o texto.", "default": False}
+                },
+                "required": ["texto"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "pressionar_atalho",
+            "description": "Executa um atalho de teclado ou tecla única no Windows (ex: ['ctrl', 'f'], ['alt', 'tab'], ['win'], ['enter']).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "teclas": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Lista de teclas do atalho na ordem (ex: ['ctrl', 'c'], ['alt', 'f4'], ['enter'])."
+                    }
+                },
+                "required": ["teclas"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "controlar_mouse",
+            "description": "Controla o mouse na tela: move, clica, dá duplo clique, clique direito ou rola a tela.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "acao": {"type": "string", "enum": ["mover", "clicar", "duplo_clique", "clique_direito", "rolar"]},
+                    "x": {"type": "integer", "description": "Coordenada X opcional na tela."},
+                    "y": {"type": "integer", "description": "Coordenada Y opcional na tela."},
+                    "cliques": {"type": "integer", "description": "Quantidade de cliques (para 'clicar').", "default": 1},
+                    "scroll": {"type": "integer", "description": "Valor de rolagem vertical (positivo sobe, negativo desce).", "default": 0}
+                },
+                "required": ["acao"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "focar_janela",
+            "description": "Localiza uma janela aberta pelo título (ou parte dele) e a traz para o primeiro plano.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "titulo": {"type": "string", "description": "Título ou trecho do título da janela (ex: 'WhatsApp', 'Chrome', 'VS Code')."}
+                },
+                "required": ["titulo"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "abrir_teclado_virtual",
+            "description": "Abre o teclado virtual do Windows (osk.exe).",
+            "parameters": {"type": "object", "properties": {}}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "enviar_whatsapp",
+            "description": "Abre ou foca o WhatsApp Desktop (ou Web), busca o contato com Ctrl+F, seleciona a conversa, cola a mensagem e envia.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "contato": {"type": "string", "description": "Nome do contato ou grupo no WhatsApp (ex: 'Alan Santos')."},
+                    "mensagem": {"type": "string", "description": "Texto da mensagem a enviar."}
+                },
+                "required": ["contato", "mensagem"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "executar_git_gh",
+            "description": "Executa comandos git ou gh CLI (GitHub) para consultar repositórios, status, clonar, commitar ou enviar código no GitHub.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "comando": {"type": "string", "description": "Comando completo começando com 'git' ou 'gh' (ex: 'git status' ou 'gh repo list')."}
+                },
+                "required": ["comando"]
             }
         }
     },
@@ -172,6 +276,7 @@ TOOLS_SCHEMA = [
     }
 ]
 
+
 def _resolver_caminho(local, nome=""):
     home = os.path.expanduser("~")
     mapa = {
@@ -190,6 +295,7 @@ def _resolver_caminho(local, nome=""):
     if not base or not os.path.isabs(base):
         base = os.path.join(home, "Desktop")
     return os.path.join(base, nome.strip()) if nome and nome.strip() else base
+
 
 def _abrir_via_startapps(nome_app):
     # Busca em TODOS os apps do Windows (Store/UWP + Win32, incluindo Minecraft Launcher)
@@ -226,6 +332,7 @@ def _abrir_via_startapps(nome_app):
             pass
     return None
 
+
 def _procurar_atalho_windows(nome_app):
     termo = nome_app.lower().strip()
     pastas = [
@@ -241,10 +348,12 @@ def _procurar_atalho_windows(nome_app):
                 return lnk
     return None
 
+
 def _apertar_tecla(vk_code, vezes=1):
     for _ in range(vezes):
         ctypes.windll.user32.keybd_event(vk_code, 0, 0, 0)
         ctypes.windll.user32.keybd_event(vk_code, 0, 2, 0)
+
 
 def _buscar_web_ddg(consulta):
     try:
@@ -281,46 +390,288 @@ def _ler_arquivo_markitdown(caminho_str):
         return f"Falha ao ler {p.name} com MarkItDown: {exc}"
 
 
-def _gerar_pdf_fpdf(titulo, conteudo, caminho):
+def _normalizar_teclas(teclas):
+    if isinstance(teclas, str):
+        lista = [p.strip() for p in re.split(r"[+\s,]+", teclas) if p.strip()]
+    else:
+        lista = [str(p).strip() for p in (teclas or []) if str(p).strip()]
+    aliases = {
+        "control": "ctrl",
+        "windows": "win",
+        "super": "win",
+        "meta": "win",
+        "esc": "escape",
+        "espaco": "space",
+        "espaço": "space",
+        "return": "enter",
+        "del": "delete",
+    }
+    return [aliases.get(t.lower(), t.lower()) for t in lista]
+
+
+def digitar_texto(texto, pressionar_enter=False):
+    import pyautogui
+    import pyperclip
+
+    texto_str = str(texto or "")
+    if not texto_str:
+        return "Nenhum texto informado para digitar."
+    pyperclip.copy(texto_str)
+    time.sleep(0.08)
+    pyautogui.hotkey("ctrl", "v")
+    if pressionar_enter:
+        time.sleep(0.08)
+        pyautogui.press("enter")
+    return "Texto digitado e enviado." if pressionar_enter else "Texto digitado na janela ativa."
+
+
+def pressionar_atalho(teclas):
+    import pyautogui
+
+    lista = _normalizar_teclas(teclas)
+    if not lista:
+        return "Nenhuma tecla informada."
+    if len(lista) == 1:
+        pyautogui.press(lista[0])
+    else:
+        pyautogui.hotkey(*lista)
+    return f"Atalho {'+'.join(lista)} executado."
+
+
+def controlar_mouse(acao, x=None, y=None, cliques=1, scroll=0):
+    import pyautogui
+
+    acao_norm = (acao or "").strip().lower()
+    pos_x = int(x) if x is not None else None
+    pos_y = int(y) if y is not None else None
+    if acao_norm == "mover":
+        if pos_x is None or pos_y is None:
+            return "Informe coordenadas x e y para mover o mouse."
+        pyautogui.moveTo(pos_x, pos_y, duration=0.15)
+        return f"Mouse movido para ({pos_x}, {pos_y})."
+    if acao_norm == "clicar":
+        pyautogui.click(x=pos_x, y=pos_y, clicks=max(1, int(cliques or 1)))
+        return "Clique executado."
+    if acao_norm == "duplo_clique":
+        pyautogui.doubleClick(x=pos_x, y=pos_y)
+        return "Duplo clique executado."
+    if acao_norm == "clique_direito":
+        pyautogui.rightClick(x=pos_x, y=pos_y)
+        return "Clique direito executado."
+    if acao_norm == "rolar":
+        pyautogui.scroll(int(scroll or 0), x=pos_x, y=pos_y)
+        return f"Rolagem de {int(scroll or 0)} executada."
+    return f"Ação de mouse desconhecida: {acao}"
+
+
+def focar_janela(titulo):
+    import pygetwindow as gw
+
+    termo = (titulo or "").strip()
+    if not termo:
+        return "Informe o título da janela para focar."
+    janelas = gw.getWindowsWithTitle(termo)
+    if not janelas:
+        alvo = termo.lower()
+        janelas = [w for w in gw.getAllWindows() if alvo in (w.title or "").lower()]
+    if not janelas:
+        return f"Janela '{termo}' não encontrada."
+    win = janelas[0]
+    try:
+        if getattr(win, "isMinimized", False):
+            win.restore()
+            time.sleep(0.15)
+        win.activate()
+    except Exception:
+        pass
+    return f"Janela '{win.title}' focada."
+
+
+def abrir_teclado_virtual():
+    try:
+        os.startfile("osk.exe")
+    except OSError:
+        subprocess.Popen(["osk.exe"], shell=False)
+    return "Teclado virtual aberto."
+
+
+def enviar_whatsapp(contato, mensagem):
+    import pyautogui
+    import pyperclip
+
+    nome_contato = str(contato or "").strip()
+    texto_msg = str(mensagem or "").strip()
+    if not nome_contato or not texto_msg:
+        return "Informe o contato e a mensagem para enviar no WhatsApp."
+
+    foco = focar_janela("WhatsApp")
+    if "não encontrada" in foco:
+        try:
+            os.startfile("whatsapp:")
+            time.sleep(1.8)
+            foco = focar_janela("WhatsApp")
+        except OSError:
+            foco = "não encontrada"
+        if "não encontrada" in foco:
+            os.startfile("https://web.whatsapp.com")
+            time.sleep(2.5)
+            focar_janela("WhatsApp")
+
+    time.sleep(0.25)
+    pyautogui.hotkey("ctrl", "f")
+    time.sleep(0.3)
+    pyautogui.hotkey("ctrl", "a")
+    pyperclip.copy(nome_contato)
+    time.sleep(0.08)
+    pyautogui.hotkey("ctrl", "v")
+    time.sleep(0.8)
+    pyautogui.press("down")
+    time.sleep(0.15)
+    pyautogui.press("enter")
+    time.sleep(0.45)
+
+    pyperclip.copy(texto_msg)
+    time.sleep(0.08)
+    pyautogui.hotkey("ctrl", "v")
+    time.sleep(0.15)
+    pyautogui.press("enter")
+    return f"Mensagem enviada para '{nome_contato}' no WhatsApp."
+
+
+def executar_git_gh(comando):
+    bruto = str(comando or "").strip()
+    if not bruto:
+        return "Informe um comando git ou gh."
+    try:
+        partes = [p.strip('"').strip("'") for p in shlex.split(bruto, posix=False)]
+    except ValueError as exc:
+        return f"Comando inválido: {exc}"
+    if not partes or partes[0].lower() not in ("git", "gh"):
+        return "Apenas comandos iniciados por 'git' ou 'gh' são permitidos."
+    exe = shutil.which(partes[0].lower())
+    if not exe:
+        return f"CLI '{partes[0]}' não encontrado no PATH."
+    res = subprocess.run(
+        [exe, *partes[1:]],
+        shell=False,
+        capture_output=True,
+        text=True,
+        timeout=25,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    saida = (res.stdout or res.stderr or "Comando concluído sem saída.").strip()
+    return saida[:2500]
+
+
+def _limpar_md_pdf(texto):
+    texto = re.sub(r"\*\*(.*?)\*\*", r"\1", texto)
+    texto = re.sub(r"__(.*?)__", r"\1", texto)
+    texto = re.sub(r"`([^`]+)`", r"\1", texto)
+    return texto
+
+
+def _escrever_bloco_pdf(pdf, altura, texto, align="L"):
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(
+        pdf.epw,
+        altura,
+        texto,
+        align=align,
+        new_x="LMARGIN",
+        new_y="NEXT",
+        wrapmode="CHAR",
+    )
+
+
+def _gerar_pdf_fpdf(titulo, conteudo, caminho, abnt=True):
     from fpdf import FPDF
-    pdf = FPDF()
-    pdf.set_auto_page_break(auto=True, margin=15)
-    pdf.add_page()
+
+    class _PDFDocumento(FPDF):
+        def __init__(self, usar_abnt):
+            super().__init__(orientation="P", unit="mm", format="A4")
+            self._usar_abnt = bool(usar_abnt)
+            self._familia_fonte = "Helvetica"
+
+        def header(self):
+            if self._usar_abnt:
+                self.set_font(self._familia_fonte, "", 10)
+                self.set_xy(self.l_margin, 20)
+                self.cell(self.epw, 5, str(self.page_no()), align="R", new_x="LMARGIN", new_y="NEXT")
+                self.set_y(self.t_margin)
+
+    pdf = _PDFDocumento(usar_abnt=abnt)
+    if abnt:
+        # Margens ABNT NBR 14724: 3 cm superior e esquerda, 2 cm inferior e direita
+        pdf.set_margins(left=30, top=30, right=20)
+        pdf.set_auto_page_break(auto=True, margin=20)
+    else:
+        pdf.set_margins(left=15, top=15, right=15)
+        pdf.set_auto_page_break(auto=True, margin=15)
+
     fonte_reg = r"C:\Windows\Fonts\arial.ttf"
     fonte_bold = r"C:\Windows\Fonts\arialbd.ttf"
+    titulo_str = _limpar_md_pdf(str(titulo or "Documento").strip())
+    conteudo_str = str(conteudo or "")
+
     if os.path.isfile(fonte_reg):
         pdf.add_font("ArialUni", "", fonte_reg)
         pdf.add_font("ArialUni", "B", fonte_bold if os.path.isfile(fonte_bold) else fonte_reg)
         familia = "ArialUni"
     else:
         familia = "Helvetica"
-        titulo = titulo.encode("latin-1", "replace").decode("latin-1")
-        conteudo = conteudo.encode("latin-1", "replace").decode("latin-1")
+        titulo_str = titulo_str.encode("latin-1", "replace").decode("latin-1")
+        conteudo_str = conteudo_str.encode("latin-1", "replace").decode("latin-1")
 
-    pdf.set_font(familia, "B", 16)
-    pdf.multi_cell(0, 9, titulo.strip())
-    pdf.ln(3)
-    pdf.set_draw_color(180, 180, 180)
-    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
-    pdf.ln(5)
+    pdf._familia_fonte = familia
+    pdf.add_page()
 
-    for linha in (conteudo or "").splitlines():
-        l = linha.strip()
+    if abnt:
+        tamanho_corpo = 12
+        altura_linha = 6.5  # Espaçamento 1,5 para fonte 12 pt
+        pdf.set_font(familia, "B", 12)
+        _escrever_bloco_pdf(pdf, altura_linha + 1.0, titulo_str.upper(), align="C")
+        pdf.ln(5)
+        pdf.set_font(familia, "", tamanho_corpo)
+        largura_nbsp = max(pdf.get_string_width("\u00a0"), 0.5)
+        recuo_abnt = "\u00a0" * max(1, round(12.5 / largura_nbsp))
+    else:
+        tamanho_corpo = 11
+        altura_linha = 6.0
+        pdf.set_font(familia, "B", 16)
+        _escrever_bloco_pdf(pdf, 9, titulo_str, align="L")
+        pdf.ln(3)
+        pdf.set_draw_color(180, 180, 180)
+        pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
+        pdf.ln(5)
+        recuo_abnt = ""
+
+    for linha in conteudo_str.splitlines():
+        l = _limpar_md_pdf(linha.strip())
         if not l:
-            pdf.ln(3)
+            pdf.ln(4 if abnt else 3)
         elif l.startswith("#"):
-            pdf.set_font(familia, "B", 13)
-            pdf.multi_cell(0, 7, l.lstrip("#").strip())
-            pdf.ln(1)
+            secao = l.lstrip("#").strip()
+            if not secao:
+                continue
+            pdf.ln(2)
+            pdf.set_font(familia, "B", 12 if abnt else 13)
+            _escrever_bloco_pdf(pdf, altura_linha + 0.5, secao, align="L")
+            pdf.ln(1.5)
         elif l.startswith(("- ", "* ", "• ")):
-            pdf.set_font(familia, "", 11)
-            pdf.multi_cell(0, 6, "  • " + l[2:].strip())
+            pdf.set_font(familia, "", tamanho_corpo)
+            _escrever_bloco_pdf(pdf, altura_linha, "  • " + l[2:].strip(), align="L")
         else:
-            pdf.set_font(familia, "", 11)
-            pdf.multi_cell(0, 6, l)
+            pdf.set_font(familia, "", tamanho_corpo)
+            if abnt:
+                _escrever_bloco_pdf(pdf, altura_linha, recuo_abnt + l, align="J")
+            else:
+                _escrever_bloco_pdf(pdf, altura_linha, l, align="L")
 
-    os.makedirs(os.path.dirname(caminho), exist_ok=True)
+    pasta = os.path.dirname(caminho)
+    if pasta:
+        os.makedirs(pasta, exist_ok=True)
     pdf.output(caminho)
+
 
 def executar_ferramenta(nome, args, on_shutdown=None):
     try:
@@ -332,9 +683,43 @@ def executar_ferramenta(nome, args, on_shutdown=None):
             if not nome_arq.lower().endswith(".pdf"):
                 nome_arq += ".pdf"
             caminho = _resolver_caminho(args.get("local", "desktop"), nome_arq)
-            _gerar_pdf_fpdf(args.get("titulo", "Documento"), args.get("conteudo", ""), caminho)
+            usar_abnt = bool(args.get("abnt", True))
+            _gerar_pdf_fpdf(
+                args.get("titulo", "Documento"),
+                args.get("conteudo", ""),
+                caminho,
+                abnt=usar_abnt,
+            )
             os.startfile(caminho)
-            return f"PDF criado e aberto em: {caminho}"
+            padrao = " (padrão ABNT)" if usar_abnt else ""
+            return f"PDF{padrao} criado e aberto em: {caminho}"
+
+        if nome == "digitar_texto":
+            return digitar_texto(args.get("texto", ""), bool(args.get("pressionar_enter", False)))
+
+        if nome == "pressionar_atalho":
+            return pressionar_atalho(args.get("teclas", []))
+
+        if nome == "controlar_mouse":
+            return controlar_mouse(
+                args.get("acao", ""),
+                x=args.get("x"),
+                y=args.get("y"),
+                cliques=args.get("cliques", 1),
+                scroll=args.get("scroll", 0),
+            )
+
+        if nome == "focar_janela":
+            return focar_janela(args.get("titulo", ""))
+
+        if nome == "abrir_teclado_virtual":
+            return abrir_teclado_virtual()
+
+        if nome == "enviar_whatsapp":
+            return enviar_whatsapp(args.get("contato", ""), args.get("mensagem", ""))
+
+        if nome == "executar_git_gh":
+            return executar_git_gh(args.get("comando", ""))
 
         if nome == "pesquisar_web":
             return _buscar_web_ddg(args.get("consulta", ""))
@@ -386,6 +771,8 @@ def executar_ferramenta(nome, args, on_shutdown=None):
                     "calc": ["calc.exe"],
                     "calculadora": ["calc.exe"],
                     "explorer": ["explorer.exe"],
+                    "teclado virtual": ["osk.exe"],
+                    "osk": ["osk.exe"],
                     "vscode": [shutil.which("code") or "code"],
                     "vs code": [shutil.which("code") or "code"],
                     "visual studio code": [shutil.which("code") or "code"],
@@ -432,7 +819,6 @@ def executar_ferramenta(nome, args, on_shutdown=None):
                 if not os.path.isdir(base):
                     continue
                 for root, dirs, files in os.walk(base):
-                    # Pula pastas pesadas de sistema/node_modules/.venv
                     dirs[:] = [d for d in dirs if d not in (".venv", "node_modules", ".git", "__pycache__")]
                     for item in dirs + files:
                         if termo in item.lower():
@@ -491,4 +877,3 @@ def executar_ferramenta(nome, args, on_shutdown=None):
         return "Ferramenta desconhecida."
     except Exception as e:
         return f"Erro ao executar {nome}: {e}"
-

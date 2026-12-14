@@ -54,6 +54,7 @@ class VoiceEngine:
         self.on_mic, self.ocupado = on_mic, ocupado
         self.groq = groq
         self.mic_ativo = self.falando = self.modo_wake = False
+        self.estado_atual = "idle"
         self.modo = "rapida"
         self.sintese = Sintese()
         self.cancel = threading.Event()
@@ -65,18 +66,30 @@ class VoiceEngine:
         self.tentar_groq = 0
         self.nivel = (0, 0)
 
+    def _definir_estado(self, nome):
+        self.estado_atual = nome
+        self.estado(nome)
+
     def _medir(self, valor):
         self.nivel = (time.monotonic(), round(valor, 2))
 
+    def _bloqueado_anti_eco(self):
+        return (
+            self.falando
+            or self.estado_atual == "falando"
+            or self.ocupado()
+            or time.monotonic() < self.retomar
+        )
+
     def repouso(self):
         if not self.ocupado() and not self.falando:
-            self.estado("ouvindo" if self.mic_ativo else "idle")
+            self._definir_estado("ouvindo" if self.mic_ativo else "idle")
 
     def parar_audio(self):
         self.cancel.set()
         self._medir(0)
+        self.retomar = time.monotonic() + 0.25
         self.falando = False
-        self.retomar = time.monotonic() + .28
         self.repouso()
 
     def falar(self, texto, on_done=None):
@@ -90,17 +103,16 @@ class VoiceEngine:
                 on_done()
             return
         self.falando = True
+
         def executar():
             try:
                 with self.audio_lock:
-                    for frase in partes(texto[:750], 85 if modo=="rvc" else 190):
+                    limite = 85 if modo == "rvc" else 190
+                    self._definir_estado("gerando")
+                    for wav in self.sintese.gerar_stream(texto[:1200], modo, cancel, self.aviso, limite=limite):
                         if cancel.is_set():
                             break
-                        self.estado("gerando")
-                        wav = self.sintese.gerar(frase, modo, cancel, self.aviso)
-                        if not wav or cancel.is_set():
-                            break
-                        self.estado("falando")
+                        self._definir_estado("falando")
                         tocar(wav, cancel, self._medir)
             except Exception as exc:
                 if not cancel.is_set():
@@ -108,11 +120,13 @@ class VoiceEngine:
             finally:
                 if self.cancel is cancel and not cancel.is_set():
                     self._medir(0)
-                    self.retomar = time.monotonic() + .28
+                    # Anti-eco: libera a escuta somente 250ms após terminar de falar
+                    self.retomar = time.monotonic() + 0.25
                     self.falando = False
                     self.repouso()
                     if on_done:
                         on_done()
+
         threading.Thread(target=executar, daemon=True).start()
 
     def transcrever(self, pcm):
@@ -123,9 +137,16 @@ class VoiceEngine:
                     f.setparams((1, 2, 16000, 0, "NONE", ""))
                     f.writeframes(pcm)
                 res = self.groq.audio.transcriptions.create(
-                    model="whisper-large-v3-turbo", file=("audio.wav", buf.getvalue()),
-                    language="pt", timeout=6.0,
-                    prompt="Jarvis, Gabriel, Windows, Premiere, After Effects, Minecraft, Downloads, VS Code, Spotify, YouTube")
+                    model="whisper-large-v3-turbo",
+                    file=("audio.wav", buf.getvalue()),
+                    language="pt",
+                    timeout=6.0,
+                    prompt=(
+                        "Comandos para J.A.R.V.I.S., ABNT, PDF, WhatsApp, GitHub, "
+                        "PowerShell, Alan Santos, abrir programas, Gabriel, Windows, "
+                        "Premiere, After Effects, VS Code, Spotify, YouTube"
+                    ),
+                )
                 return res.text.strip()
             except Exception:
                 self.tentar_groq = time.monotonic() + 60
@@ -172,7 +193,7 @@ class VoiceEngine:
                 silencio = voz = 0
                 while atual():
                     raw, rms = ler(stream)
-                    if self.falando or self.ocupado() or time.monotonic() < self.retomar:
+                    if self._bloqueado_anti_eco():
                         antes.clear()
                         frames.clear()
                         silencio = voz = 0
@@ -200,9 +221,12 @@ class VoiceEngine:
                     if not pcm:
                         self.aviso("")
                         continue
+                    if self._bloqueado_anti_eco():
+                        self.aviso("")
+                        continue
                     self.aviso("Transcrevendo…")
                     texto = self.transcrever(pcm)
-                    if not atual() or self.falando or self.ocupado():
+                    if not atual() or self._bloqueado_anti_eco():
                         continue
                     self.aviso("")
                     if not texto.strip(" .?!,") or "amara.org" in texto.lower():

@@ -37,10 +37,37 @@ def limpar(texto):
     texto = re.sub(r"(\d{1,2}):(\d{2})\b", r"\1 horas e \2 minutos", texto)
     for palavra, voz in {"CPU":"cê pê u", "RAM":"ram", "GB":"gigabytes",
                          "VS Code":"vê ésse côude", "GitHub":"guít hâb",
-                         "WhatsApp":"uáts áp", "YouTube":"iutúbe"}.items():
+                         "WhatsApp":"uáts áp", "YouTube":"iutúbe",
+                         "ABNT":"a bê êne tê", "PDF":"pê dê éfe"}.items():
         texto = re.sub(r"\b" + palavra + r"\b", voz, texto, flags=re.I)
     texto = texto.replace("%", " por cento").replace("_", " ")
     return " ".join(re.sub(r"[^\w\s.,!?;:\-]", " ", texto).split())
+
+
+def quebrar_frases(texto, limite=190):
+    """Divide o texto por sentenças (., !, ?) para sintetizar a primeira frase imediatamente."""
+    texto = " ".join((texto or "").split())
+    if not texto:
+        return []
+    brutas = re.split(r"(?<=[.!?])\s+", texto)
+    resultado = []
+    for sentenca in brutas:
+        sentenca = sentenca.strip()
+        if not sentenca:
+            continue
+        if len(sentenca) <= limite:
+            resultado.append(sentenca)
+            continue
+        atual = ""
+        for palavra in sentenca.split():
+            if atual and len(atual) + 1 + len(palavra) > limite:
+                resultado.append(atual)
+                atual = palavra
+            else:
+                atual = f"{atual} {palavra}".strip()
+        if atual:
+            resultado.append(atual)
+    return resultado
 
 
 def piper_instalado():
@@ -129,6 +156,59 @@ class Sintese:
     def __init__(self):
         self.rvc = Conversor()
         self.cache = OrderedDict()
+        self._kokoro_aviso_exibido = False
+
+    def gerar_stream(self, texto, modo, cancel, aviso, limite=190):
+        """Sintetiza em pipeline: entrega a 1ª frase imediatamente enquanto gera as próximas."""
+        frases = quebrar_frases(texto, limite=limite)
+        if not frases:
+            return
+        fila = queue.Queue(maxsize=2)
+        fim = object()
+
+        def produtor():
+            try:
+                for frase in frases:
+                    if cancel.is_set():
+                        break
+                    wav = self.gerar(frase, modo, cancel, aviso)
+                    if cancel.is_set():
+                        break
+                    if wav:
+                        while not cancel.is_set():
+                            try:
+                                fila.put(wav, timeout=0.1)
+                                break
+                            except queue.Full:
+                                continue
+            except Exception as exc:
+                try:
+                    fila.put(exc, timeout=0.2)
+                except queue.Full:
+                    pass
+            finally:
+                try:
+                    fila.put(fim, timeout=0.2)
+                except queue.Full:
+                    pass
+
+        worker = threading.Thread(target=produtor, daemon=True)
+        worker.start()
+        try:
+            while not cancel.is_set():
+                try:
+                    item = fila.get(timeout=0.1)
+                except queue.Empty:
+                    if not worker.is_alive():
+                        break
+                    continue
+                if item is fim:
+                    break
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            worker.join(timeout=0.5)
 
     def gerar(self, frase, modo, cancel, aviso):
         clipes = {HELLO: "saudacao", "Ok, senhor.": "ok", "Desligando.": "desligando",
@@ -162,7 +242,9 @@ class Sintese:
                     return wav
                 if cancel.is_set():
                     return None
-                aviso("Kokoro indisponível. Usando voz rápida.")
+                if not self._kokoro_aviso_exibido:
+                    aviso("Kokoro indisponível. Usando voz rápida.")
+                    self._kokoro_aviso_exibido = True
                 modo = "rapida"
                 base = Path(temp) / "base.mp3"
             if cancel.is_set():
