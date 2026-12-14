@@ -1,7 +1,7 @@
 # Regras do Workspace — meu-jarvis
 
-- **Ambiente Python:** Sempre execute scripts e testes usando `.\.venv\Scripts\python.exe` (Python 3.15).
-- **Validação obrigatória:** Antes de concluir qualquer alteração em `.py`, valide a sintaxe com `ast.parse` e rode a suíte `.\.venv\Scripts\python.exe -m unittest discover -s tests`.
-- **Segurança:** Nunca use `subprocess.Popen(..., shell=True)` com strings interpoladas; prefira `os.startfile` ou listas de argumentos com `shell=False`.
-- **Organização:** Não crie arquivos `.bak` nem pastas `backup-*` na raiz do projeto; use o Git para controle de versão.
-- **Interface & Janela:** Mantenha o layout de `ui/style.css` alinhado ao recorte nativo de `core/hud.py` e nunca execute `webview.start()` fora de `if __name__ == "__main__":`.
+- **Ambiente Python:** Sempre execute scripts e testes com `.\.venv\Scripts\python.exe`.
+- **Validação obrigatória:** Antes de concluir alterações em `.py` ou `.js`, valide a sintaxe e rode `.\.venv\Scripts\python.exe -m unittest discover -s tests` e `.\.venv\Scripts\python.exe teste-janela.py`.
+- **Segurança:** Nunca use `subprocess.Popen(..., shell=True)` com strings interpoladas; use `os.startfile` ou listas de argumentos com `shell=False`.
+- **Layout:** Mantenha `.top-bar` (`y=0..54`) e `#hudPanel` (`y=60..460`) alinhados ao recorte nativo de `core/hud.py`.
+- **Organização:** Use Git para versionamento; não deixe arquivos `.bak` ou pastas `backup-*` na raiz.
