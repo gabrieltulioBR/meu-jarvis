@@ -456,14 +456,20 @@ class VoiceEngine:
             pass
 
         # 2) Fallback Vosk local (leve, sem rede, 100% compatível com Python 3.15)
-        import vosk
+        modelo_vosk = ROOT / "model-pt"
+        if not modelo_vosk.is_dir():
+            return ""
+        try:
+            import vosk
 
-        if self.vosk is None:
-            vosk.SetLogLevel(-1)
-            self.vosk = vosk.Model(str(ROOT / "model-pt"))
-        rec = vosk.KaldiRecognizer(self.vosk, 16000)
-        rec.AcceptWaveform(pcm)
-        return json.loads(rec.FinalResult()).get("text", "").strip()
+            if self.vosk is None:
+                vosk.SetLogLevel(-1)
+                self.vosk = vosk.Model(str(modelo_vosk))
+            rec = vosk.KaldiRecognizer(self.vosk, 16000)
+            rec.AcceptWaveform(pcm)
+            return json.loads(rec.FinalResult()).get("text", "").strip()
+        except Exception:
+            return ""
 
     def transcrever(self, pcm):
         texto = ""
@@ -482,9 +488,13 @@ class VoiceEngine:
                 )
                 texto = (res.text or "").strip()
                 reportar_sucesso_rede()
-            except Exception:
+            except Exception as exc:
                 self.tentar_groq = time.monotonic() + 30
-                reportar_falha_rede()
+                status = getattr(exc, "status_code", None)
+                msg_low = str(exc or "").lower()
+                eh_erro_api = status in (400, 401, 403, 429) or any(k in msg_low for k in ("429", "401", "403", "rate limit", "invalid api key"))
+                if not eh_erro_api:
+                    reportar_falha_rede()
         if not texto:
             texto = self._transcrever_offline(pcm)
         return juntar_letras_soletradas(texto)

@@ -12,4 +12,5 @@ backup-*/
 *.zip
 .env
 jarvis_memory.db
+jarvis_memory.db-*
 jarvis_print*.png

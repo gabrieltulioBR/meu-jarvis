@@ -49,8 +49,8 @@ Toda ferramenta invocada por `core.tools.executar_ferramenta_estruturada()` segu
 ## 3. Roteador Multi-API, Execução Especulativa (UFO²) e Visão Raio-X
 
 1. **Roteador Multi-API Gratuito (`main.py`):**
-   - **Visão (Set-of-Mark) e Documentos Longos (ABNT PDF):** `Google AI Studio (Gemini Flash)` → `Groq` → `NVIDIA NIM` → `OpenRouter (:free)` → `Ollama`.
-   - **Chat rápido de voz:** `Groq` → `Gemini Flash-Lite` → `NVIDIA NIM` → `OpenRouter (:free)` → `Ollama`.
+   - **Visão (Set-of-Mark) e Documentos Longos (ABNT PDF):** `Google AI Studio (Gemini Flash)` → `OpenAI` → `Groq` → `NVIDIA NIM` → `OpenRouter (:free)` → `Ollama`.
+   - **Chat rápido de voz:** `Groq` ↔ `Gemini Flash-Lite` (latência EMA) → `OpenAI` → `NVIDIA NIM` → `OpenRouter (:free)` → `Ollama`.
    - **HTTP 429 Backoff Exponencial com Jitter:** em erro 429, aplica backoff por provedor e alterna imediatamente para o próximo da fila sem bloquear a conversa.
 2. **Execução Especulativa Multi-Ação (padrão Microsoft UFO²):** o `Cerebro` executa lotes curtos de até **4 micro-ações sequenciais** no mesmo turno, validando cada resultado e abortando o restante do lote caso algum passo falhe.
 3. **Visão Raio-X + Set-of-Mark + RapidOCR:** `WDA_EXCLUDEFROMCAPTURE` (`0x00000011`) oculta o HUD da captura; Z-Order filtra Jarvis e `YasbBar`; quando a UIA retorna `< 4` controles, o `RapidOCR` no worker 3.12 mescla os textos encontrados diretamente nas caixas `[1]..[N]` do Set-of-Mark.

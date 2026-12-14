@@ -117,6 +117,13 @@ class Cerebro:
             "url": "https://generativelanguage.googleapis.com/v1beta/openai/",
             "timeout": 20,
         },
+        "OpenAI": {
+            "env_key": "OPENAI_API_KEY",
+            "pref_key": "openai",
+            "env_url": "OPENAI_BASE_URL",
+            "url": "https://api.openai.com/v1",
+            "timeout": 20,
+        },
         "NVIDIA": {
             "env_key": "NVIDIA_API_KEY",
             "pref_key": "nvidia",
@@ -228,23 +235,25 @@ class Cerebro:
         groq_item = ("Groq", os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"))
         gemini_flash = ("Gemini", os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
         gemini_lite = ("Gemini", os.getenv("GEMINI_FAST_MODEL", "gemini-2.5-flash-lite"))
+        openai_item = ("OpenAI", os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
         nvidia_item = ("NVIDIA", os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"))
         openrouter_item = ("OpenRouter", os.getenv("OPENROUTER_MODEL", "openrouter/free"))
         ollama_item = ("Ollama", os.getenv("OLLAMA_MODEL", "llama3.2:1b"))
         if usar_visao or pedido_doc:
-            return [gemini_flash, groq_item, nvidia_item, openrouter_item, ollama_item]
+            return [gemini_flash, openai_item, groq_item, nvidia_item, openrouter_item, ollama_item]
         # Para voz/chat curto, ordena os provedores ultrarrápidos (Groq vs Gemini Flash-Lite) se já houver telemetria
         rapidos = [groq_item, gemini_lite]
         lat_g = self._latencia_ms.get("Groq")
         lat_m = self._latencia_ms.get("Gemini")
         if lat_g is not None and lat_m is not None and (lat_m + 180.0) < lat_g:
             rapidos = [gemini_lite, groq_item]
-        return [*rapidos, nvidia_item, openrouter_item, ollama_item]
+        return [*rapidos, openai_item, nvidia_item, openrouter_item, ollama_item]
 
     @staticmethod
     def _modelo_visao(nome):
         return {
             "Gemini": os.getenv("GEMINI_VISION_MODEL", "gemini-2.5-flash"),
+            "OpenAI": os.getenv("OPENAI_VISION_MODEL", "gpt-4o-mini"),
             "Groq": os.getenv("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct"),
             "NVIDIA": os.getenv("NVIDIA_VISION_MODEL", "meta/llama-3.2-11b-vision-instruct"),
             "OpenRouter": os.getenv("OPENROUTER_VISION_MODEL", "openrouter/free"),
@@ -321,6 +330,7 @@ class Cerebro:
     @staticmethod
     def _deduplicar_texto(texto):
         limpo = sanitizar_segredos(texto)
+        limpo = re.sub(r"\s*\((?:Chame|Execute|Use|Consulte)\s+[a-z]+_[a-z_]+(?:\([^()]*\))?[^()]*\)", "", limpo)
         linhas = [l.strip() for l in limpo.splitlines() if l.strip()]
         unicas = list(dict.fromkeys(linhas))
         return "\n".join(unicas).strip()

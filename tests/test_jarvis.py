@@ -840,7 +840,7 @@ class Teste(unittest.TestCase):
             pref_p = Path(tmp) / "preferencias.json"
             pref_p.write_text(
                 json.dumps({
-                    "api_keys": {"gemini": "AIzaPrefFallback1234567890", "groq": "gsk_pref_fallback_0001"},
+                    "api_keys": {"gemini": "AIzaPrefFallback1234567890", "groq": "gsk_pref_fallback_0001", "openai": "sk-proj-pref1234567890123456"},
                     "provedores": {"Gemini": {"timeout": 18}},
                 }),
                 encoding="utf-8",
@@ -849,9 +849,12 @@ class Teste(unittest.TestCase):
                 brain = Cerebro(prefs_path=pref_p)
                 _, key_groq, _ = brain._config_provedor("Groq")
                 _, key_gem, to_gem = brain._config_provedor("Gemini")
+                _, key_oai, _ = brain._config_provedor("OpenAI")
             self.assertEqual(key_groq, "gsk_env_override_9999")
             self.assertEqual(key_gem, "AIzaPrefFallback1234567890")
+            self.assertEqual(key_oai, "sk-proj-pref1234567890123456")
             self.assertEqual(to_gem, 18)
+            self.assertEqual(brain._modelo_visao("OpenAI"), "gpt-4o-mini")
 
             # 3) Telemetria EMA promove provedor mais rápido em chat curto, mantendo Gemini em visão/doc
             brain._registrar_sucesso_provedor("Groq", latencia_ms=950.0)
@@ -985,6 +988,40 @@ class Teste(unittest.TestCase):
         self.assertNotIn("gsk_", texto_cfg)
         self.assertNotIn("AIza", texto_cfg)
         self.assertNotIn("nvapi-", texto_cfg)
+
+    def test_whatsapp_1920px_cabecalho_541_117_limpeza_dicas_e_groq_429_sem_falso_offline(self):
+        # 1) WhatsApp maximizado 1920x1080: cabeçalho 'Dayane' em (541, 117) deve ser reconhecido na 1ª etapa!
+        ocr_1920 = [
+            {"tipo": "OCRText", "nome": "Dayane", "x": 541, "y": 117, "bbox": [505, 104, 577, 130]},
+            {"tipo": "OCRText", "nome": "Digite uma mensagem", "x": 620, "y": 1030, "bbox": [520, 1015, 720, 1045]},
+        ]
+        with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=901),              patch("core.tools.desktop._garantir_janela_whatsapp_em_foco", return_value=True),              patch("core.tools.desktop.verificar_foco_entrada_gui", return_value={"ok": True, "motivo": ""}),              patch("core.tools.desktop._hash_tela", side_effect=["h1", "h2"]),              patch("core.tools.desktop.inspecionar_janela_ativa", return_value={
+                 "janela": "WhatsApp", "hwnd": 901, "retangulo": [0, 38, 1920, 1080], "elementos": ocr_1920
+             }),              patch("core.tools.desktop.mover_mouse_real"),              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyautogui.hotkey") as mock_hk,              patch("pyautogui.press") as mock_pr,              patch("core.tools.desktop.time.sleep"):
+            res = enviar_whatsapp_inteligente("Dayane", "Oi")
+        self.assertIn("conversa já aberta confirmada", res)
+        mock_click.assert_called_once_with(620, 1030)
+        mock_copy.assert_called_once_with("Oi")
+        mock_hk.assert_any_call("ctrl", "v")
+        mock_pr.assert_any_call("enter")
+
+        # 2) Limpeza de dica interna com parênteses aninhados sem afetar texto normal
+        dica = "Cliquei em 'Dayane', mas não confirmei. (Chame inspecionar_janela_ativa(set_of_mark=True) para identificar o ID do contato na tela.)"
+        self.assertEqual(Cerebro._deduplicar_texto(dica), "Cliquei em 'Dayane', mas não confirmei.")
+        self.assertEqual(Cerebro._deduplicar_texto("Leve água (Use protetor solar) hoje."), "Leve água (Use protetor solar) hoje.")
+
+        # 3) Erro 429 no Groq STT faz fallback local SEM marcar o app inteiro como offline
+        class Groq429(Exception):
+            status_code = 429
+
+        fake_groq = Mock()
+        fake_groq.audio.transcriptions.create.side_effect = Groq429("429 Too Many Requests")
+        voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, fake_groq)
+        with patch("core.voice.esta_online", return_value=True),              patch("core.voice.reportar_falha_rede") as mock_offline,              patch.object(voz, "_transcrever_offline", return_value="oi jarvis"):
+            txt = voz.transcrever(b"\x00\x00" * 800)
+        self.assertEqual(txt, "oi jarvis")
+        mock_offline.assert_not_called()
+
 
 
 

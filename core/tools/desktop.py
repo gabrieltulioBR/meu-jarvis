@@ -526,6 +526,11 @@ def _focar_ou_abrir_whatsapp():
     return int(ff["hwnd"]) if ff and ff.get("hwnd") else True
 
 
+def _largura_sidebar_whatsapp(largura):
+    """No WhatsApp Desktop/WebView2 a barra lateral tem largura fixa ~420-480px mesmo em tela cheia 1920px."""
+    return min(int(largura * 0.44), 490)
+
+
 def _encontrar_campo_busca_whatsapp(elementos, retangulo=None):
     pistas = ("pesquis", "search", "procur", "buscar", "nova conversa")
     for el in elementos:
@@ -534,7 +539,7 @@ def _encontrar_campo_busca_whatsapp(elementos, retangulo=None):
             if any(p in txt for p in pistas):
                 if retangulo and len(retangulo) == 4:
                     l, t, r, b = retangulo
-                    if el.get("x", 0) <= l + int((r - l) * 0.45) and el.get("y", 0) <= t + int((b - t) * 0.25):
+                    if el.get("x", 0) <= l + _largura_sidebar_whatsapp(r - l) and el.get("y", 0) <= t + max(180, int((b - t) * 0.25)):
                         return el
                 else:
                     return el
@@ -547,9 +552,9 @@ def _eh_coluna_esquerda(el, retangulo):
     l, t, r, b = retangulo
     largura = max(1, r - l)
     altura = max(1, b - t)
-    # Exclui barra superior e caixa de busca (topo ~20% da janela) para clicar apenas nos cards da lista
-    min_y = t + max(110, int(altura * 0.20))
-    return el.get("x", 0) <= l + int(largura * 0.45) and el.get("y", 0) >= min_y
+    # Exclui barra superior e caixa de busca (topo ~18% da janela) e limita à sidebar real
+    min_y = t + max(130, int(altura * 0.18))
+    return el.get("x", 0) <= l + _largura_sidebar_whatsapp(largura) and el.get("y", 0) >= min_y
 
 
 def _eh_subtitulo_grupo(nome):
@@ -641,9 +646,9 @@ def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
         l, t, r, b = ret
         largura = max(1, r - l)
         altura = max(1, b - t)
-        # Painel direito (cabeçalho da conversa aberta): x > 32% da largura, y nos 18% superiores
-        limite_x = l + int(largura * 0.32)
-        limite_y = t + max(130, int(altura * 0.18))
+        # Painel direito (cabeçalho da conversa aberta): à direita da sidebar (<=460px em 1920px), topo <=18%
+        limite_x = l + min(int(largura * 0.34), 460)
+        limite_y = t + max(150, int(altura * 0.18))
         for el in elementos:
             if el.get("tipo") in tipos_cab:
                 if el.get("x", 0) >= limite_x and el.get("y", 0) <= limite_y:
@@ -663,8 +668,9 @@ def _encontrar_campo_mensagem_whatsapp(elementos, retangulo=None, permitir_fallb
             if any(p in txt for p in pistas):
                 if retangulo and len(retangulo) == 4:
                     l, t, r, b = retangulo
-                    # Campo de mensagem fica na metade direita e parte inferior da janela
-                    if el.get("x", 0) >= l + int((r - l) * 0.30) and el.get("y", 0) >= t + int((b - t) * 0.72):
+                    # Campo de mensagem fica à direita da sidebar e na faixa inferior da janela
+                    min_x_chat = l + min(int((r - l) * 0.30), 450)
+                    if el.get("x", 0) >= min_x_chat and el.get("y", 0) >= t + int((b - t) * 0.72):
                         return el
                 else:
                     return el
@@ -710,7 +716,8 @@ def _focar_compositor_e_enviar(campo_msg, texto_msg, hwnd_wa=0, retangulo=None):
     if retangulo and len(retangulo) == 4:
         l, t, r, b = retangulo
         # Trava espacial: impede digitar acidentalmente na coluna esquerda (barra de busca)
-        if mx < l + int((r - l) * 0.30) or my < t + int((b - t) * 0.68):
+        min_x_chat = l + min(int((r - l) * 0.30), 450)
+        if mx < min_x_chat or my < t + int((b - t) * 0.68):
             return False, "Coordenada fora do campo de mensagem do chat. Nenhuma mensagem foi enviada por segurança."
 
     if not _garantir_janela_whatsapp_em_foco(hwnd_wa):
@@ -826,8 +833,8 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=2.5, elem
                 time.sleep(0.15)
             elif ret_inicial and len(ret_inicial) == 4 and (ret_inicial[2] - ret_inicial[0]) >= 350:
                 l, t, r, b = ret_inicial
-                bx = l + int((r - l) * 0.18)
-                by = t + int((b - t) * 0.14)
+                bx = l + min(int((r - l) * 0.18), 220)
+                by = t + min(int((b - t) * 0.14), 155)
                 mover_mouse_real(bx, by, rotulo="JARVIS • Buscar", duration=0.25)
                 pyautogui.click(bx, by)
                 time.sleep(0.15)

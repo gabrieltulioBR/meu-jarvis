@@ -386,9 +386,11 @@ class Sintese:
                             motor_base = "Edge Neural"
                     except TimeoutError:
                         edge_ok = False
-                    except Exception:
+                    except Exception as exc:
                         edge_ok = False
-                        reportar_falha_rede()
+                        msg_low = str(exc or "").lower()
+                        if isinstance(exc, OSError) or any(k in msg_low for k in ("connect", "dns", "network", "gaierror", "unreachable")):
+                            reportar_falha_rede()
                 if cancel.is_set():
                     return None
                 if not edge_ok:
