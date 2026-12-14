@@ -365,12 +365,16 @@ class VoiceEngine:
         self.repouso()
 
     def falar(self, texto, on_done=None, turno_id=None):
-        self.cancel.set()
+        with self._turno_lock:
+            if turno_id is not None and (turno_id != self._turno_id or self._cancelar_turno.is_set()):
+                return
+            self.cancel.set()
+            cancel = self.cancel = threading.Event()
+            turno_evt = self._cancelar_turno if turno_id is not None else None
+            modo = self.modo
+            if modo != "mudo":
+                self.falando = True
         self._abortar_stream_atual()
-        cancel = self.cancel = threading.Event()
-        modo = self.modo
-        if turno_id is not None and not self.turno_ativo(turno_id):
-            return
         self._limpar_rastreio_fala()
         if modo == "mudo":
             self.falando = False
@@ -378,7 +382,6 @@ class VoiceEngine:
             if on_done:
                 on_done()
             return
-        self.falando = True
 
         def executar():
             stream_ctx = _StreamSaidaContinuo()
@@ -390,7 +393,8 @@ class VoiceEngine:
                     for frase_trecho, wav in self.sintese.gerar_stream_com_texto(
                         texto[:1500], modo, cancel, self.aviso, limite=limite
                     ):
-                        if cancel.is_set() or (turno_id is not None and not self.turno_ativo(turno_id)):
+                        if cancel.is_set() or (turno_evt is not None and turno_evt.is_set()) or (turno_id is not None and not self.turno_ativo(turno_id)):
+                            cancel.set()
                             break
                         if not validar_wav(wav):
                             continue

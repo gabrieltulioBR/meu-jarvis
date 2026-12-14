@@ -47,6 +47,17 @@ _GATILHOS_CONTEXTO_TELA = re.compile(
 )
 
 
+_PADRAO_SEGREDO = re.compile(
+    r"(?:gsk_[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{15,}|nvapi-[A-Za-z0-9_\-]{10,}|"
+    r"sk-or-v1-[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{16,}|(?<=Bearer\s)[A-Za-z0-9._\-]{12,})"
+)
+
+
+def sanitizar_segredos(texto) -> str:
+    """Remove chaves de API ou tokens Bearer de qualquer log ou mensagem antes de exibir."""
+    return _PADRAO_SEGREDO.sub("[REDACTED]", str(texto or ""))
+
+
 def eh_admin() -> bool:
     """Verifica se o processo atual está rodando com privilégios de Administrador no Windows."""
     try:
@@ -89,25 +100,119 @@ def prompt(consulta=""):
 
 
 class Cerebro:
-    MAX_PASSOS_AGENTE = 8
+    MAX_PASSOS_AGENTE = 6
     MAX_ACOES_ESPECULATIVAS = 4
+    _PROVEDORES_PADRAO = {
+        "Groq": {
+            "env_key": "GROQ_API_KEY",
+            "pref_key": "groq",
+            "env_url": "GROQ_BASE_URL",
+            "url": "https://api.groq.com/openai/v1",
+            "timeout": 12,
+        },
+        "Gemini": {
+            "env_key": "GEMINI_API_KEY",
+            "pref_key": "gemini",
+            "env_url": "GEMINI_BASE_URL",
+            "url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "timeout": 20,
+        },
+        "NVIDIA": {
+            "env_key": "NVIDIA_API_KEY",
+            "pref_key": "nvidia",
+            "env_url": "NVIDIA_BASE_URL",
+            "url": "https://integrate.api.nvidia.com/v1",
+            "timeout": 22,
+        },
+        "OpenRouter": {
+            "env_key": "OPENROUTER_API_KEY",
+            "pref_key": "openrouter",
+            "env_url": "OPENROUTER_BASE_URL",
+            "url": "https://openrouter.ai/api/v1",
+            "timeout": 22,
+        },
+        "Ollama": {
+            "env_key": "",
+            "pref_key": "ollama",
+            "env_url": "OLLAMA_BASE_URL",
+            "url": "http://127.0.0.1:11434/v1",
+            "timeout": 25,
+        },
+    }
 
-    def __init__(self):
+    def __init__(self, prefs_path=None):
         self.clientes = {}
         self.aguardar = {}
         self._falhas_429 = {}
+        self._latencia_ms = {}
+        self._prefs_path = Path(prefs_path) if prefs_path else (ROOT / "preferencias.json")
+        self._prefs_cache = None
+        self._prefs_mtime = -1.0
         self.historico = []
+
+    def _ler_preferencias_provedores(self):
+        try:
+            st = self._prefs_path.stat()
+            if self._prefs_cache is None or st.st_mtime != self._prefs_mtime:
+                self._prefs_cache = json.loads(self._prefs_path.read_text("utf-8"))
+                self._prefs_mtime = st.st_mtime
+            return self._prefs_cache if isinstance(self._prefs_cache, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _config_provedor(self, nome):
+        """Resolve endpoint, chave e timeout priorizando .env e com fallback seguro em preferencias.json."""
+        meta = self._PROVEDORES_PADRAO[nome]
+        prefs = self._ler_preferencias_provedores()
+        api_keys = prefs.get("api_keys") if isinstance(prefs.get("api_keys"), dict) else {}
+        provs = prefs.get("provedores") if isinstance(prefs.get("provedores"), dict) else {}
+        cfg_p = provs.get(nome) or provs.get(meta["pref_key"]) or {}
+        if not isinstance(cfg_p, dict):
+            cfg_p = {}
+
+        url = (os.getenv(meta["env_url"]) or cfg_p.get("base_url") or meta["url"]).strip()
+        timeout = int(cfg_p.get("timeout") or meta["timeout"])
+        if nome == "Ollama":
+            key = "ollama"
+        else:
+            key = (
+                os.getenv(meta["env_key"])
+                or cfg_p.get("api_key")
+                or api_keys.get(meta["env_key"])
+                or api_keys.get(meta["pref_key"])
+                or api_keys.get(nome)
+                or ""
+            ).strip()
+        return url, key, timeout
+
+    def provedor_configurado(self, nome) -> bool:
+        if nome not in self._PROVEDORES_PADRAO:
+            return False
+        if nome == "Ollama":
+            return True
+        _, key, _ = self._config_provedor(nome)
+        return bool(key)
+
+    def resumo_rotas(self) -> list[dict]:
+        """Retorna telemetria segura das rotas configuradas (sem expor chaves ou tokens)."""
+        agora = time.monotonic()
+        rotas = []
+        for nome in self._PROVEDORES_PADRAO:
+            lat = self._latencia_ms.get(nome)
+            rotas.append(
+                {
+                    "provedor": nome,
+                    "configurado": self.provedor_configurado(nome),
+                    "em_cooldown": agora < self.aguardar.get(nome, 0),
+                    "latencia_ms": round(lat, 1) if lat is not None else None,
+                }
+            )
+        return rotas
 
     def cliente(self, nome):
         if nome not in self.clientes:
             from openai import OpenAI
-            url, key, timeout = {
-                "Groq": ("https://api.groq.com/openai/v1", os.getenv("GROQ_API_KEY"), 15),
-                "Gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", os.getenv("GEMINI_API_KEY"), 25),
-                "NVIDIA": ("https://integrate.api.nvidia.com/v1", os.getenv("NVIDIA_API_KEY"), 25),
-                "OpenRouter": ("https://openrouter.ai/api/v1", os.getenv("OPENROUTER_API_KEY"), 25),
-                "Ollama": (os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"), "ollama", 30),
-            }[nome]
+            url, key, timeout = self._config_provedor(nome)
             extra = {"HTTP-Referer": "https://jarvis.local", "X-Title": "J.A.R.V.I.S."} if nome == "OpenRouter" else None
             self.clientes[nome] = OpenAI(
                 base_url=url,
@@ -119,6 +224,7 @@ class Cerebro:
         return self.clientes[nome]
 
     def _escolher_fila(self, texto, usar_visao=False, pedido_doc=False):
+        """Seleciona a ordem ótima de provedores por tipo de tarefa e latência medida (EMA)."""
         groq_item = ("Groq", os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"))
         gemini_flash = ("Gemini", os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
         gemini_lite = ("Gemini", os.getenv("GEMINI_FAST_MODEL", "gemini-2.5-flash-lite"))
@@ -127,7 +233,13 @@ class Cerebro:
         ollama_item = ("Ollama", os.getenv("OLLAMA_MODEL", "llama3.2:1b"))
         if usar_visao or pedido_doc:
             return [gemini_flash, groq_item, nvidia_item, openrouter_item, ollama_item]
-        return [groq_item, gemini_lite, nvidia_item, openrouter_item, ollama_item]
+        # Para voz/chat curto, ordena os provedores ultrarrápidos (Groq vs Gemini Flash-Lite) se já houver telemetria
+        rapidos = [groq_item, gemini_lite]
+        lat_g = self._latencia_ms.get("Groq")
+        lat_m = self._latencia_ms.get("Gemini")
+        if lat_g is not None and lat_m is not None and (lat_m + 180.0) < lat_g:
+            rapidos = [gemini_lite, groq_item]
+        return [*rapidos, nvidia_item, openrouter_item, ollama_item]
 
     @staticmethod
     def _modelo_visao(nome):
@@ -146,21 +258,33 @@ class Cerebro:
         txt = str(exc or "").lower()
         return "429" in txt or "rate limit" in txt or "too many requests" in txt or "resource_exhausted" in txt
 
+    @staticmethod
+    def _eh_erro_auth(exc):
+        if getattr(exc, "status_code", None) in (401, 403):
+            return True
+        txt = str(exc or "").lower()
+        return "401" in txt or "403" in txt or "invalid api key" in txt or "unauthorized" in txt
+
     def _registrar_erro_provedor(self, nome, exc):
-        """Aplica backoff exponencial com jitter em HTTP 429 e libera failover imediato para o próximo provedor."""
+        """Aplica cooldown inteligente (429 backoff com jitter, 401/403 longo, rede/timeout curto) e faz failover imediato."""
         if self._eh_erro_429(exc):
             n = self._falhas_429.get(nome, 0) + 1
             self._falhas_429[nome] = n
             base = min(160.0, (2 ** min(n - 1, 4)) * 10.0)
             atraso = base + random.uniform(1.0, 5.0)
+        elif self._eh_erro_auth(exc):
+            atraso = 300.0
         else:
-            atraso = 20.0
+            atraso = 15.0
         self.aguardar[nome] = time.monotonic() + atraso
         return atraso
 
-    def _registrar_sucesso_provedor(self, nome):
+    def _registrar_sucesso_provedor(self, nome, latencia_ms=None):
         self._falhas_429[nome] = 0
         self.aguardar.pop(nome, None)
+        if latencia_ms is not None and latencia_ms > 0:
+            ant = self._latencia_ms.get(nome)
+            self._latencia_ms[nome] = float(latencia_ms) if ant is None else (ant * 0.65 + float(latencia_ms) * 0.35)
 
     @staticmethod
     def _acao_especulativa_falhou(texto_res, bruto):
@@ -196,9 +320,18 @@ class Cerebro:
 
     @staticmethod
     def _deduplicar_texto(texto):
-        linhas = [l.strip() for l in str(texto or "").splitlines() if l.strip()]
+        limpo = sanitizar_segredos(texto)
+        linhas = [l.strip() for l in limpo.splitlines() if l.strip()]
         unicas = list(dict.fromkeys(linhas))
         return "\n".join(unicas).strip()
+
+    @staticmethod
+    def _eh_saida_tecnica(texto):
+        s = str(texto or "").strip()
+        if not s:
+            return True
+        marcadores = ("Janela real:", "Controles Set-of-Mark:", "Traceback (most recent call last)", "[Screenshot anotada") 
+        return any(m in s for m in marcadores)
 
     @staticmethod
     def _normalizar_mensagens_texto(mensagens):
@@ -298,6 +431,11 @@ class Cerebro:
             "criar_pdf",
             "abrir_teclado_virtual",
             "enviar_whatsapp",
+            "digitar_texto",
+            "pressionar_atalho",
+            "focar_janela",
+            "controlar_mouse",
+            "gerenciar_memoria",
         }
 
         online_agora = esta_online()
@@ -349,8 +487,9 @@ class Cerebro:
                     elif passo < self.MAX_PASSOS_AGENTE:
                         args.update(tools=TOOLS_SCHEMA, tool_choice="auto")
 
+                    t_req = time.perf_counter()
                     msg = cliente.chat.completions.create(**args).choices[0].message
-                    self._registrar_sucesso_provedor(nome)
+                    self._registrar_sucesso_provedor(nome, latencia_ms=(time.perf_counter() - t_req) * 1000.0)
                     if cancel_evt is not None and cancel_evt.is_set():
                         return "", "Cancelado"
                     if not getattr(msg, "tool_calls", None):
@@ -422,7 +561,14 @@ class Cerebro:
                             if self._acao_especulativa_falhou(texto_res, bruto):
                                 lote_abortado_motivo = f"passo {idx_acao + 1} ('{f}') falhou"
 
-                    if passo == 1 and len(pedidos) == 1 and pedidos[0][0] in atalhos_diretos:
+                    if (
+                        passo == 1
+                        and len(pedidos) == 1
+                        and pedidos[0][0] in atalhos_diretos
+                        and not ultima_imagem
+                        and resultados
+                        and not self._eh_saida_tecnica(resultados[0])
+                    ):
                         return self._deduplicar_texto(resultados[0]), "PC"
 
                     if ultima_imagem:
@@ -447,11 +593,8 @@ class Cerebro:
                         )
             except Exception as exc:
                 atraso = self._registrar_erro_provedor(nome, exc)
-                print(nome, type(exc).__name__, f"backoff={atraso:.1f}s")
-            resultados_limpos = [
-                r for r in resultados
-                if not r.startswith("Janela real:") and "Controles Set-of-Mark:" not in r
-            ]
+                print(nome, type(exc).__name__, sanitizar_segredos(f"backoff={atraso:.1f}s"))
+            resultados_limpos = [r for r in resultados if not self._eh_saida_tecnica(r)]
             if resultados_limpos:
                 return self._deduplicar_texto("\n".join(resultados_limpos)), "PC"
         return "Não consegui acessar a IA. Posso consultar o PC, abrir aplicativos e controlar a mídia.", "Sem conexão"
@@ -463,6 +606,7 @@ class JarvisAPI:
         self._hud = None
         self._lock = threading.Lock()
         self._processando = 0
+        self._comando_em_curso = ""
         self._stop = threading.Event()
         self._ia = Cerebro()
         self._sair = False
@@ -473,7 +617,7 @@ class JarvisAPI:
         self._acesso_remoto = False
         self._mcp_servers = []
         self._remote_bridge = None
-        self._local_stt = not bool(os.getenv("GROQ_API_KEY"))
+        self._local_stt = not self._ia.provedor_configurado("Groq")
         self._voice = VoiceEngine(
             self._estado,
             lambda s: self._js("aviso", s),
@@ -558,7 +702,8 @@ class JarvisAPI:
             voz=self._voice.modo,
             wake=self._voice.modo_wake,
             modos=self._modos(),
-            whisper=bool(os.getenv("GROQ_API_KEY")),
+            whisper=self._ia.provedor_configurado("Groq"),
+            rotas=self._ia.resumo_rotas(),
             local_stt=self._local_stt,
             movimento=self._movimento,
             modo_autonomo=self._modo_autonomo,
@@ -578,7 +723,7 @@ class JarvisAPI:
                 threading.Thread(target=self._voice.sintese.rvc.fechar, daemon=True).start()
         self._voice.modo = voz
         self._voice.modo_wake = bool(wake)
-        self._local_stt = bool(local_stt) or not os.getenv("GROQ_API_KEY")
+        self._local_stt = bool(local_stt) or not self._ia.provedor_configurado("Groq")
         if self._local_stt:
             self._voice.groq = None
         elif self._voice.mic_ativo:
@@ -592,22 +737,27 @@ class JarvisAPI:
             self._face_auth = bool(face_auth)
         if acesso_remoto is not None:
             self._acesso_remoto = bool(acesso_remoto)
-        self._prefs.write_text(
-            json.dumps(
-                dict(
-                    voz=voz,
-                    wake=bool(wake),
-                    local_stt=self._local_stt,
-                    movimento=movimento,
-                    modo_autonomo=self._modo_autonomo,
-                    modo_admin=self._modo_admin,
-                    face_auth=self._face_auth,
-                    acesso_remoto=self._acesso_remoto,
-                    mcp_servers=self._mcp_servers,
-                )
-            ),
-            "utf-8",
+        atual_pref = {}
+        try:
+            atual_pref = json.loads(self._prefs.read_text("utf-8"))
+            if not isinstance(atual_pref, dict):
+                atual_pref = {}
+        except (OSError, ValueError):
+            atual_pref = {}
+        atual_pref.update(
+            dict(
+                voz=voz,
+                wake=bool(wake),
+                local_stt=self._local_stt,
+                movimento=movimento,
+                modo_autonomo=self._modo_autonomo,
+                modo_admin=self._modo_admin,
+                face_auth=self._face_auth,
+                acesso_remoto=self._acesso_remoto,
+                mcp_servers=self._mcp_servers,
+            )
         )
+        self._prefs.write_text(json.dumps(atual_pref, ensure_ascii=False), "utf-8")
         return True
 
     def testar_voz(self):
@@ -639,7 +789,9 @@ class JarvisAPI:
         turno_id, cancel_evt = self._voice.novo_turno()
         trecho_interrompido = self._voice.consumir_interrupcao()
         with self._lock:
+            cmd_anterior = self._comando_em_curso if self._processando > 0 else ""
             self._processando += 1
+            self._comando_em_curso = texto[:220]
             if trecho_interrompido:
                 self._ia.historico.append(
                     {
@@ -647,7 +799,14 @@ class JarvisAPI:
                         "content": f'[Interrompido pelo usuário após dizer: "{trecho_interrompido}"]',
                     }
                 )
-                self._ia.historico = self._ia.historico[-12:]
+            elif cmd_anterior:
+                self._ia.historico.append(
+                    {
+                        "role": "assistant",
+                        "content": f'[Turno anterior interrompido pelo usuário enquanto processava: "{cmd_anterior}"]',
+                    }
+                )
+            self._ia.historico = self._ia.historico[-12:]
         inicio = time.perf_counter()
         try:
             self._sair = False
@@ -658,8 +817,12 @@ class JarvisAPI:
             if not self._voice.turno_ativo(turno_id) or origem == "Cancelado":
                 return False
             resposta = self._ia._deduplicar_texto(resposta)
-            if origem != "Sem conexão":
-                with self._lock:
+            if not resposta:
+                return False
+            with self._lock:
+                if not self._voice.turno_ativo(turno_id):
+                    return False
+                if origem != "Sem conexão":
                     self._ia.historico.extend(
                         [
                             {"role": "user", "content": texto},
@@ -667,11 +830,14 @@ class JarvisAPI:
                         ]
                     )
                     self._ia.historico = self._ia.historico[-12:]
+            if origem != "Sem conexão":
                 try:
                     registrar_evento("user", texto)
                     registrar_evento("jarvis", resposta[:600])
                 except Exception:
                     pass
+            if not self._voice.turno_ativo(turno_id):
+                return False
             ms = round((time.perf_counter() - inicio) * 1000)
             self._js("aviso", "")
             self._js("mensagem", "jarvis", resposta, origem, ms)
@@ -685,6 +851,8 @@ class JarvisAPI:
         finally:
             with self._lock:
                 self._processando = max(0, self._processando - 1)
+                if self._processando == 0:
+                    self._comando_em_curso = ""
             if self._voice.turno_ativo(turno_id):
                 self._voice.repouso()
 

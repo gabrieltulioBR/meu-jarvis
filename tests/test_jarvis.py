@@ -86,7 +86,7 @@ from core.voice import (
     gerar_bip_escuta,
     juntar_letras_soletradas,
 )
-from main import Cerebro, JarvisAPI, elevar_para_admin
+from main import Cerebro, JarvisAPI, elevar_para_admin, sanitizar_segredos
 
 
 class _FakeRect:
@@ -265,7 +265,7 @@ class Teste(unittest.TestCase):
         self.assertTrue(validar_wav(_wav_valido()))
 
         # Se RVC falhar na conversão, toca a base tratada sem nunca ficar mudo
-        def fake_offline(texto, dest, genero="M"):
+        def fake_offline(texto, dest, genero="M", cancel=None):
             Path(dest).write_bytes(_wav_valido())
             return "sapi"
 
@@ -438,7 +438,7 @@ class Teste(unittest.TestCase):
                     wav = Sintese().gerar(frase, modo, threading.Event(), self.fail)
                     self.assertTrue(validar_wav(wav))
 
-        def fake_offline(texto, dest, genero="M"):
+        def fake_offline(texto, dest, genero="M", cancel=None):
             Path(dest).write_bytes(_wav_valido())
             return "kokoro"
 
@@ -816,7 +816,7 @@ class Teste(unittest.TestCase):
         with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=True),              patch("core.tools.desktop.inspecionar_janela_ativa", side_effect=[
                  {"janela": "WhatsApp", "retangulo": [0, 0, 960, 1040], "elementos": ocr_lista},
                  {"janela": "WhatsApp", "retangulo": [0, 0, 960, 1040], "elementos": ocr_chat_aberto},
-             ]),              patch("core.tools.desktop.mover_mouse_real") as mock_move,              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyautogui.hotkey") as mock_hotkey,              patch("pyautogui.press") as mock_press,              patch("core.tools.desktop.time.sleep"):
+             ]),              patch("core.tools.desktop.verificar_foco_entrada_gui", return_value={"ok": True, "tipo": "DocumentControl", "nome": "", "motivo": ""}),              patch("core.tools.desktop._hash_tela", side_effect=["h_vazio", "h_com_oi"]),              patch("core.tools.desktop.mover_mouse_real") as mock_move,              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyautogui.hotkey") as mock_hotkey,              patch("pyautogui.press") as mock_press,              patch("core.tools.desktop.time.sleep"):
             res = enviar_whatsapp_inteligente("Diane", "Oi")
 
         self.assertIn("Mensagem enviada para 'Dayane'", res)
@@ -825,5 +825,167 @@ class Teste(unittest.TestCase):
         mock_copy.assert_called_with("Oi")
         mock_hotkey.assert_any_call("ctrl", "v")
         mock_press.assert_any_call("enter")
+
+    def test_seletor_chaves_env_fallback_preferencias_latencia_e_sanitizacao(self):
+        # 1) Sanitização de segredos
+        bruto = "Falha com gsk_abc1234567890xyz e AIzaSyD1234567890ABCDEFG e Bearer tokensecreto999"
+        limpo = sanitizar_segredos(bruto)
+        self.assertNotIn("gsk_", limpo)
+        self.assertNotIn("AIza", limpo)
+        self.assertNotIn("tokensecreto999", limpo)
+        self.assertIn("[REDACTED]", limpo)
+
+        # 2) Prioridade .env -> fallback preferencias.json
+        with tempfile.TemporaryDirectory() as tmp:
+            pref_p = Path(tmp) / "preferencias.json"
+            pref_p.write_text(
+                json.dumps({
+                    "api_keys": {"gemini": "AIzaPrefFallback1234567890", "groq": "gsk_pref_fallback_0001"},
+                    "provedores": {"Gemini": {"timeout": 18}},
+                }),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"GROQ_API_KEY": "gsk_env_override_9999", "GEMINI_API_KEY": ""}, clear=False):
+                brain = Cerebro(prefs_path=pref_p)
+                _, key_groq, _ = brain._config_provedor("Groq")
+                _, key_gem, to_gem = brain._config_provedor("Gemini")
+            self.assertEqual(key_groq, "gsk_env_override_9999")
+            self.assertEqual(key_gem, "AIzaPrefFallback1234567890")
+            self.assertEqual(to_gem, 18)
+
+            # 3) Telemetria EMA promove provedor mais rápido em chat curto, mantendo Gemini em visão/doc
+            brain._registrar_sucesso_provedor("Groq", latencia_ms=950.0)
+            brain._registrar_sucesso_provedor("Gemini", latencia_ms=320.0)
+            self.assertEqual(brain._escolher_fila("Oi", usar_visao=False, pedido_doc=False)[0][0], "Gemini")
+            self.assertEqual(brain._escolher_fila("Crie PDF ABNT", usar_visao=False, pedido_doc=True)[0][0], "Gemini")
+
+            # 4) Cooldown diferenciado: 401/403 longo vs timeout curto
+            class Err401(Exception):
+                status_code = 401
+
+            self.assertGreaterEqual(brain._registrar_erro_provedor("NVIDIA", Err401("401 Unauthorized")), 300.0)
+            self.assertEqual(brain._registrar_erro_provedor("OpenRouter", TimeoutError("timeout")), 15.0)
+
+        # 5) Ferramenta determinística em 1 passo (sem 2ª chamada ao LLM) e filtro de dump técnico
+        brain_fast = Cerebro()
+        tc_foco = NS(id="f1", function=NS(name="focar_janela", arguments=json.dumps({"titulo": "Firefox"})))
+        c_fast = Mock()
+        c_fast.chat.completions.create.return_value = NS(choices=[NS(message=NS(content="", tool_calls=[tc_foco]))])
+        brain_fast.cliente = Mock(return_value=c_fast)
+        with patch("main.prompt", return_value="teste"),              patch("main.esta_online", return_value=True),              patch("main.resumo_ambiente_leve", return_value={"resumo": ""}):
+            resp, origem = brain_fast.responder("Foca no Firefox", lambda n, a: "Janela 'Mozilla Firefox' focada.")
+        self.assertEqual((resp, origem), ("Janela 'Mozilla Firefox' focada.", "PC"))
+        self.assertEqual(c_fast.chat.completions.create.call_count, 1)
+        self.assertTrue(brain_fast._eh_saida_tecnica("Janela real: 'WhatsApp' | Controles Set-of-Mark: 5"))
+
+    def test_seguranca_foco_whatsapp_e_ocr_downscale_cache(self):
+        from core.tools.desktop import _focar_compositor_e_enviar
+        import core.tools.vision_uia as vu
+
+        # 1) Bloqueia envio se coordenada cair na coluna esquerda (barra de busca)
+        ok_esq, msg_esq = _focar_compositor_e_enviar(
+            {"x": 120, "y": 140}, "Oi", hwnd_wa=500, retangulo=[0, 0, 1000, 800]
+        )
+        self.assertFalse(ok_esq)
+        self.assertIn("fora do campo de mensagem", msg_esq)
+
+        # 2) Bloqueia envio se o WhatsApp perder foco antes de colar/enviar (0 digitação acidental)
+        with patch("core.tools.desktop._garantir_janela_whatsapp_em_foco", return_value=False),              patch("pyautogui.hotkey") as mock_hk,              patch("pyautogui.press") as mock_pr:
+            ok_foco, msg_foco = _focar_compositor_e_enviar(
+                {"x": 650, "y": 760}, "Oi", hwnd_wa=500, retangulo=[0, 0, 1000, 800]
+            )
+        self.assertFalse(ok_foco)
+        self.assertIn("perdeu o foco", msg_foco)
+        mock_hk.assert_not_called()
+        mock_pr.assert_not_called()
+
+        # 3) elemento_id aborta envio se cabeçalho aberto não bater com o contato pedido
+        definir_mapa_som({1: {"id": 1, "nome": "Dayane", "tipo": "OCRText", "x": 150, "y": 260}}, {"janela": "WhatsApp"})
+        with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=901),              patch("core.tools.desktop._garantir_janela_whatsapp_em_foco", return_value=True),              patch("core.tools.desktop.mover_mouse_real"),              patch("pyautogui.click"),              patch("pyautogui.press") as mock_enter,              patch("core.tools.desktop.time.sleep"),              patch("core.tools.desktop.inspecionar_janela_ativa", return_value={
+                 "janela": "WhatsApp",
+                 "hwnd": 901,
+                 "retangulo": [0, 0, 1000, 800],
+                 "elementos": [{"tipo": "OCRText", "nome": "Outro Contato", "x": 520, "y": 80}],
+             }):
+            res_abort = enviar_whatsapp_inteligente(contato="Dayane", mensagem="Oi", elemento_id=1)
+        self.assertIn("não enviada por segurança", res_abort)
+        mock_enter.assert_not_called()
+
+        # 4) extrair_texto_ocr faz downscale 2048->1024, reescala coordenadas 2x e acerta cache na 2ª chamada
+        vu._OCR_CACHE.clear()
+        img_grande = Image.new("RGB", (2048, 1024), (30, 40, 50))
+        fake_res_1024 = [{"tipo": "OCRText", "nome": "Dayane", "automation_id": "", "x": 150, "y": 200, "bbox": [100, 180, 200, 220]}]
+        with patch("core.ai_worker.extrair_ocr_worker", return_value=fake_res_1024) as mock_ocr_w:
+            r1 = vu.extrair_texto_ocr(img_grande, offset_x=0, offset_y=0, largura_max=1024)
+            r2 = vu.extrair_texto_ocr(img_grande, offset_x=0, offset_y=0, largura_max=1024)
+        self.assertEqual(mock_ocr_w.call_count, 1)
+        self.assertEqual(r1[0]["x"], 300)
+        self.assertEqual(r1[0]["y"], 400)
+        self.assertEqual(r1[0]["bbox"], [200, 360, 400, 440])
+        self.assertEqual(r2, r1)
+
+    def test_guardrails_ambiguidade_foco_gui_bargein_steering_e_rotas(self):
+        from core.tools.desktop import _focar_compositor_e_enviar
+        from core.tools.vision_uia import verificar_foco_entrada_gui
+
+        # 1) Ambiguidade de contato no WhatsApp: 2 contatos parecidos -> aborta sem clicar nem enviar
+        ocr_ambiguo = [
+            {"tipo": "OCRText", "nome": "Ana Silva", "x": 160, "y": 250, "bbox": [100, 235, 220, 265]},
+            {"tipo": "OCRText", "nome": "Ana Souza", "x": 160, "y": 320, "bbox": [100, 305, 220, 335]},
+        ]
+        with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=901),              patch("core.tools.desktop.inspecionar_janela_ativa", return_value={"janela": "WhatsApp", "hwnd": 901, "retangulo": [0, 0, 1000, 800], "elementos": ocr_ambiguo}),              patch("pyautogui.click") as mock_clk,              patch("pyautogui.press") as mock_ent:
+            res_amb = enviar_whatsapp_inteligente("Ana", "Oi")
+        self.assertIn("mais de um contato parecido", res_amb)
+        self.assertIn("Ana Silva", res_amb)
+        self.assertIn("Ana Souza", res_amb)
+        mock_clk.assert_not_called()
+        mock_ent.assert_not_called()
+
+        # 2) Verificação de foco GUI bloqueia barra de busca e bloqueia envio quando Ctrl+V não altera o campo
+        fake_auto_busca = NS(
+            UIAutomationInitializerInThread=lambda debug=False: nullcontext(),
+            GetFocusedControl=lambda: _FakeCtrl("EditControl", "Pesquisar ou começar nova conversa", _FakeRect(40, 80, 240, 110)),
+        )
+        with patch.dict("sys.modules", {"uiautomation": fake_auto_busca}):
+            st_busca = verificar_foco_entrada_gui(bloquear_busca=True)
+        self.assertFalse(st_busca["ok"])
+        self.assertIn("barra de busca", st_busca["motivo"])
+
+        with patch("core.tools.desktop._garantir_janela_whatsapp_em_foco", return_value=True),              patch("core.tools.desktop.verificar_foco_entrada_gui", return_value={"ok": True, "motivo": ""}),              patch("core.tools.desktop._hash_tela", side_effect=["mesmo_hash", "mesmo_hash"]),              patch("core.tools.desktop.mover_mouse_real"),              patch("pyautogui.click"),              patch("pyperclip.copy"),              patch("pyautogui.hotkey"),              patch("pyautogui.press") as mock_enter_no_change,              patch("core.tools.desktop.time.sleep"):
+            ok_sem_txt, msg_sem_txt = _focar_compositor_e_enviar(
+                {"x": 620, "y": 760}, "Oi", hwnd_wa=901, retangulo=[0, 0, 1000, 800]
+            )
+        self.assertFalse(ok_sem_txt)
+        self.assertIn("não apareceu no campo de mensagem", msg_sem_txt)
+        mock_enter_no_change.assert_not_called()
+
+        # 3) Controle atômico de turno em VoiceEngine.falar + steering mid-turn em JarvisAPI
+        voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, None)
+        voz.modo = "rapida"
+        t1, _ = voz.novo_turno()
+        t2, _ = voz.novo_turno()
+        cancel_t2 = voz.cancel
+        voz.falar("Áudio obsoleto do turno 1", turno_id=t1)
+        self.assertIs(voz.cancel, cancel_t2)
+        self.assertFalse(voz.falando)
+
+        api = JarvisAPI()
+        api._voice.modo = "mudo"
+        api._js = Mock()
+        api._processando = 1
+        api._comando_em_curso = "pesquise sobre foguetes"
+        api._ia.responder = Mock(return_value=("Certo, mudando para clima.", "Groq"))
+        api.enviar_comando("na verdade vê o clima")
+        self.assertTrue(any("enquanto processava" in m.get("content", "") for m in api._ia.historico))
+
+        # 4) resumo_rotas centralizado sem expor segredos
+        cfg = api.configuracao()
+        self.assertIn("rotas", cfg)
+        texto_cfg = json.dumps(cfg)
+        self.assertNotIn("gsk_", texto_cfg)
+        self.assertNotIn("AIza", texto_cfg)
+        self.assertNotIn("nvapi-", texto_cfg)
+
+
 
 

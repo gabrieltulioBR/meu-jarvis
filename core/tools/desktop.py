@@ -14,15 +14,18 @@ import urllib.parse
 from core.overlay import controle_visual
 from core.tools.vision_uia import (
     _bate_contato,
+    _hash_tela,
     _norm,
     formatar_inspecao_texto,
     inspecionar_janela_ativa,
     interagir_elemento_ui,
+    janela_em_primeiro_plano,
     localizar_janela_app,
     mover_mouse_real,
     obter_janela_real_usuario,
     obter_mapa_som_atual,
     similaridade_contato,
+    verificar_foco_entrada_gui,
 )
 
 SW_RESTORE = 9
@@ -34,16 +37,25 @@ ROTULOS_IGNORADOS_WHATSAPP = {
 
 
 def _ativar_hwnd(hwnd):
-    if not hwnd:
-        return False
+    if not hwnd or isinstance(hwnd, bool):
+        return bool(hwnd)
     try:
+        hwnd_int = int(hwnd)
         user32 = ctypes.windll.user32
-        if user32.IsIconic(int(hwnd)):
-            user32.ShowWindow(int(hwnd), SW_RESTORE)
-            time.sleep(0.15)
-        user32.SetForegroundWindow(int(hwnd))
-        time.sleep(0.2)
-        return True
+        if user32.IsIconic(hwnd_int):
+            user32.ShowWindow(hwnd_int, SW_RESTORE)
+            time.sleep(0.12)
+        user32.SetForegroundWindow(hwnd_int)
+        time.sleep(0.12)
+        if not janela_em_primeiro_plano(hwnd_int):
+            # Contorno seguro Win32 quando outro processo detém o foreground lock
+            user32.keybd_event(0x12, 0, 0, 0)
+            user32.keybd_event(0x12, 0, 2, 0)
+            if hasattr(user32, "BringWindowToTop"):
+                user32.BringWindowToTop(hwnd_int)
+            user32.SetForegroundWindow(hwnd_int)
+            time.sleep(0.12)
+        return janela_em_primeiro_plano(hwnd_int)
     except Exception:
         return False
 
@@ -495,22 +507,23 @@ def _focar_ou_abrir_whatsapp():
     direta = localizar_janela_app("WhatsApp")
     if direta and direta.get("hwnd"):
         _ativar_hwnd(direta["hwnd"])
-        return True
+        return int(direta["hwnd"])
 
     try:
         os.startfile("whatsapp:")
-        time.sleep(1.8)
+        time.sleep(1.5)
         direta = localizar_janela_app("WhatsApp")
         if direta and direta.get("hwnd"):
             _ativar_hwnd(direta["hwnd"])
-            return True
+            return int(direta["hwnd"])
     except OSError:
         pass
 
     # Fallback: WhatsApp Web no Firefox do usuário
     controlar_navegador("abrir_url", alvo="https://web.whatsapp.com")
-    time.sleep(2.5)
-    return True
+    time.sleep(2.0)
+    ff = localizar_janela_app("Firefox")
+    return int(ff["hwnd"]) if ff and ff.get("hwnd") else True
 
 
 def _encontrar_campo_busca_whatsapp(elementos, retangulo=None):
@@ -544,9 +557,11 @@ def _eh_subtitulo_grupo(nome):
     return "esta no grupo" in n or "is in the group" in n or "stc grupo" in n
 
 
-def _encontrar_card_contato(elementos, contato, retangulo=None):
+def _avaliar_candidatos_contato(elementos, contato, retangulo=None):
+    """Avalia candidatos na coluna esquerda e detecta ambiguidade entre contatos distintos parecidos."""
     tipos_card = ("ListItemControl", "GroupControl", "ButtonControl", "TextControl", "OCRText")
     prioridade = {"ListItemControl": 4, "GroupControl": 3, "ButtonControl": 2, "OCRText": 1, "TextControl": 0}
+    alvo_norm = _norm(contato)
 
     candidatos_esq = [
         el for el in elementos
@@ -564,18 +579,32 @@ def _encontrar_card_contato(elementos, contato, retangulo=None):
         and not _eh_subtitulo_grupo(el.get("nome", ""))
     ]
 
-    melhor = None
-    melhor_chave = (0.0, -1, 0)
+    pontuados = []
     for el in base_busca:
         score = similaridade_contato(el.get("nome", ""), contato)
         if score >= 0.72:
-            # Desempata por tipo e prefere o resultado mais alto (primeiro card sob Conversas)
-            chave = (round(score, 3), prioridade.get(el.get("tipo"), 0), -int(el.get("y", 0)))
-            if chave > melhor_chave:
-                melhor_chave = chave
-                melhor = el
-    if melhor:
-        return melhor
+            exato = 1 if _norm(el.get("nome", "")) == alvo_norm else 0
+            chave = (exato, round(score, 3), prioridade.get(el.get("tipo"), 0), -int(el.get("y", 0)))
+            pontuados.append((chave, score, el))
+
+    if pontuados:
+        pontuados.sort(key=lambda item: item[0], reverse=True)
+        melhor_chave, melhor_score, melhor_el = pontuados[0]
+        # Se não houver correspondência exata, checa se há 2+ contatos distintos com score equivalente
+        if melhor_chave[0] == 0:
+            distintos = [melhor_el]
+            nomes_vistos = {_norm(melhor_el.get("nome", ""))}
+            for _, sc, el in pontuados[1:]:
+                if (melhor_score - sc) > 0.06:
+                    break
+                nm = _norm(el.get("nome", ""))
+                if nm not in nomes_vistos and all(abs(int(el.get("y", 0)) - int(d.get("y", 0))) >= 26 for d in distintos):
+                    nomes_vistos.add(nm)
+                    distintos.append(el)
+            if len(distintos) >= 2:
+                opcoes = [str(d.get("nome", "")).strip() for d in distintos[:3]]
+                return {"status": "ambiguo", "card": None, "opcoes": opcoes}
+        return {"status": "ok", "card": melhor_el, "opcoes": []}
 
     itens_unicos = [
         el for el in candidatos_esq
@@ -587,8 +616,12 @@ def _encontrar_card_contato(elementos, contato, retangulo=None):
         if not any(abs(el.get("y", 0) - c.get("y", 0)) < 24 for c in cards_distintos):
             cards_distintos.append(el)
     if len(cards_distintos) == 1:
-        return cards_distintos[0]
-    return None
+        return {"status": "ok", "card": cards_distintos[0], "opcoes": []}
+    return {"status": "nenhum", "card": None, "opcoes": []}
+
+
+def _encontrar_card_contato(elementos, contato, retangulo=None):
+    return _avaliar_candidatos_contato(elementos, contato, retangulo=retangulo).get("card")
 
 
 def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
@@ -622,7 +655,7 @@ def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
     return False
 
 
-def _encontrar_campo_mensagem_whatsapp(elementos, retangulo=None):
+def _encontrar_campo_mensagem_whatsapp(elementos, retangulo=None, permitir_fallback=True):
     pistas = ("mensagem", "message", "digite", "type a message", "escreva")
     for el in elementos:
         if el.get("tipo") in ("EditControl", "OCRText"):
@@ -643,8 +676,8 @@ def _encontrar_campo_mensagem_whatsapp(elementos, retangulo=None):
             if edits_dir:
                 return max(edits_dir, key=lambda e: e.get("y", 0))
         return max(edits, key=lambda e: e.get("y", 0))
-    # Fallback geométrico seguro para WhatsApp WebView2 (barra inferior direita de digitação)
-    if retangulo and len(retangulo) == 4:
+    # Fallback geométrico seguro para WhatsApp WebView2 somente quando o cabeçalho do chat já foi confirmado
+    if permitir_fallback and retangulo and len(retangulo) == 4:
         l, t, r, b = retangulo
         if (r - l) >= 350 and (b - t) >= 250:
             return {
@@ -656,8 +689,65 @@ def _encontrar_campo_mensagem_whatsapp(elementos, retangulo=None):
     return None
 
 
-def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elemento_id=None):
-    """Envia mensagem no WhatsApp usando EnumWindows (WhatsApp.exe), Set-of-Mark e correspondência fonética."""
+def _garantir_janela_whatsapp_em_foco(hwnd_wa):
+    """Garante que o HWND do WhatsApp está realmente em primeiro plano antes de digitar/enviar."""
+    if not hwnd_wa or isinstance(hwnd_wa, bool):
+        return True
+    if janela_em_primeiro_plano(hwnd_wa):
+        return True
+    return _ativar_hwnd(hwnd_wa)
+
+
+def _focar_compositor_e_enviar(campo_msg, texto_msg, hwnd_wa=0, retangulo=None):
+    """Clica no campo de mensagem validado, confirma que o foco permanece no WhatsApp e só então envia."""
+    import pyautogui
+    import pyperclip
+
+    if not campo_msg:
+        return False, "Campo de mensagem do WhatsApp não localizado. Nenhuma mensagem foi enviada por segurança."
+
+    mx, my = int(campo_msg["x"]), int(campo_msg["y"])
+    if retangulo and len(retangulo) == 4:
+        l, t, r, b = retangulo
+        # Trava espacial: impede digitar acidentalmente na coluna esquerda (barra de busca)
+        if mx < l + int((r - l) * 0.30) or my < t + int((b - t) * 0.68):
+            return False, "Coordenada fora do campo de mensagem do chat. Nenhuma mensagem foi enviada por segurança."
+
+    if not _garantir_janela_whatsapp_em_foco(hwnd_wa):
+        return False, "A janela do WhatsApp perdeu o foco antes de digitar. Mensagem não enviada por segurança."
+
+    mover_mouse_real(mx, my, rotulo="JARVIS • Enviando", duration=0.25)
+    pyautogui.click(mx, my)
+    time.sleep(0.12)
+
+    if not _garantir_janela_whatsapp_em_foco(hwnd_wa):
+        return False, "O foco saiu do WhatsApp após clicar no campo de mensagem. Mensagem não enviada por segurança."
+
+    foco_gui = verificar_foco_entrada_gui(bloquear_busca=True)
+    if not foco_gui.get("ok", True):
+        return False, f"{foco_gui.get('motivo')} Mensagem não enviada por segurança."
+
+    regiao_comp = [max(0, mx - 140), max(0, my - 22), mx + 140, my + 22]
+    hash_antes = _hash_tela(regiao_comp)
+
+    pyperclip.copy(texto_msg)
+    time.sleep(0.06)
+    pyautogui.hotkey("ctrl", "v")
+    time.sleep(0.15)
+
+    if not _garantir_janela_whatsapp_em_foco(hwnd_wa):
+        return False, "O foco saiu do WhatsApp antes de confirmar envio. Mensagem não enviada por segurança."
+
+    hash_depois = _hash_tela(regiao_comp)
+    if hash_antes and hash_depois and hash_antes == hash_depois:
+        return False, "O texto não apareceu no campo de mensagem. Envio cancelado por segurança."
+
+    pyautogui.press("enter")
+    return True, ""
+
+
+def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=2.5, elemento_id=None):
+    """Envia mensagem no WhatsApp com foco verificado via HWND, OCR/Set-of-Mark e confirmação de cabeçalho."""
     import pyautogui
     import pyperclip
 
@@ -666,66 +756,87 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elem
         return "Informe a mensagem para enviar no WhatsApp."
 
     with controle_visual(rotulo="JARVIS • WhatsApp"):
-        _focar_ou_abrir_whatsapp()
+        hwnd_wa = _focar_ou_abrir_whatsapp()
 
         if elemento_id is not None:
             mapa = obter_mapa_som_atual()
             item_som = mapa.get(int(elemento_id))
             if item_som:
                 nome_card = (item_som.get("nome") or nome_contato or f"#{elemento_id}").strip()
-                mover_mouse_real(item_som["x"], item_som["y"], rotulo=f"JARVIS • [{elemento_id}]", duration=0.35)
+                mover_mouse_real(item_som["x"], item_som["y"], rotulo=f"JARVIS • [{elemento_id}]", duration=0.28)
                 pyautogui.click(item_som["x"], item_som["y"])
-                time.sleep(0.45)
+                time.sleep(0.4)
                 insp_chat = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
+                hwnd_chat = insp_chat.get("hwnd") or hwnd_wa
+                if nome_contato and not _confirmar_cabecalho_conversa(insp_chat, nome_contato, nome_card=nome_card):
+                    return (
+                        f"Cliquei no elemento [{elemento_id}] ('{nome_card}'), mas o cabeçalho aberto "
+                        f"não corresponde a '{nome_contato}'. Mensagem não enviada por segurança."
+                    )
                 campo_msg = _encontrar_campo_mensagem_whatsapp(
-                    insp_chat.get("elementos", []), insp_chat.get("retangulo")
+                    insp_chat.get("elementos", []), insp_chat.get("retangulo"), permitir_fallback=True
                 )
-                if campo_msg:
-                    mover_mouse_real(campo_msg["x"], campo_msg["y"], rotulo="JARVIS • Enviando", duration=0.35)
-                    pyautogui.click(campo_msg["x"], campo_msg["y"])
-                    time.sleep(0.1)
-                pyperclip.copy(texto_msg)
-                time.sleep(0.06)
-                pyautogui.hotkey("ctrl", "v")
-                time.sleep(0.12)
-                pyautogui.press("enter")
+                ok_envio, erro_envio = _focar_compositor_e_enviar(
+                    campo_msg, texto_msg, hwnd_wa=hwnd_chat, retangulo=insp_chat.get("retangulo")
+                )
+                if not ok_envio:
+                    return erro_envio
                 return f"Mensagem enviada para '{nome_card}' no WhatsApp (selecionado via Set-of-Mark [{elemento_id}])."
 
         insp_inicial = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
+        hwnd_atual = insp_inicial.get("hwnd") or hwnd_wa
+        ret_inicial = insp_inicial.get("retangulo")
 
-        if not nome_contato or _confirmar_cabecalho_conversa(insp_inicial, nome_contato):
+        # Caso 1: conversa com o alvo já aberta na tela (ou envio explícito para a conversa aberta)
+        cabecalho_ok = _confirmar_cabecalho_conversa(insp_inicial, nome_contato) if nome_contato else False
+        if cabecalho_ok or not nome_contato:
             campo_msg = _encontrar_campo_mensagem_whatsapp(
-                insp_inicial.get("elementos", []), insp_inicial.get("retangulo")
+                insp_inicial.get("elementos", []), ret_inicial, permitir_fallback=cabecalho_ok
             )
             if campo_msg:
-                mover_mouse_real(campo_msg["x"], campo_msg["y"], rotulo="JARVIS • Enviando", duration=0.35)
-                pyautogui.click(campo_msg["x"], campo_msg["y"])
-                time.sleep(0.1)
-                pyperclip.copy(texto_msg)
-                time.sleep(0.06)
-                pyautogui.hotkey("ctrl", "v")
-                time.sleep(0.12)
-                pyautogui.press("enter")
+                ok_envio, erro_envio = _focar_compositor_e_enviar(
+                    campo_msg, texto_msg, hwnd_wa=hwnd_atual, retangulo=ret_inicial
+                )
+                if not ok_envio:
+                    return erro_envio
                 alvo_txt = nome_contato or "conversa aberta"
                 return f"Mensagem enviada para '{alvo_txt}' no WhatsApp (conversa já aberta confirmada)."
+            if not nome_contato:
+                return "Nenhuma conversa aberta com campo de mensagem visível no WhatsApp. Mensagem não enviada por segurança."
 
-        card_visivel = _encontrar_card_contato(
-            insp_inicial.get("elementos", []), nome_contato, retangulo=insp_inicial.get("retangulo")
+        # Caso 2: contato já visível na lista lateral sem precisar pesquisar
+        aval_inicial = _avaliar_candidatos_contato(
+            insp_inicial.get("elementos", []), nome_contato, retangulo=ret_inicial
         )
+        if aval_inicial["status"] == "ambiguo":
+            lista_op = ", ".join(aval_inicial["opcoes"])
+            return f"Encontrei mais de um contato parecido ({lista_op}). Diga qual deles antes de enviar. Mensagem não enviada por segurança."
+        card_visivel = aval_inicial.get("card")
         if card_visivel and similaridade_contato(card_visivel.get("nome", ""), nome_contato) >= 0.72:
             card = card_visivel
         else:
-            campo_busca = _encontrar_campo_busca_whatsapp(insp_inicial.get("elementos", []), retangulo=insp_inicial.get("retangulo"))
+            # Caso 3: foca a caixa de busca global no topo esquerdo (evita Ctrl+F abrir busca interna do chat no WebView2)
+            if not _garantir_janela_whatsapp_em_foco(hwnd_atual):
+                return "Não consegui manter o WhatsApp em primeiro plano para buscar o contato. Mensagem não enviada por segurança."
+            campo_busca = _encontrar_campo_busca_whatsapp(insp_inicial.get("elementos", []), retangulo=ret_inicial)
             if campo_busca:
                 bx, by = int(campo_busca["x"]), int(campo_busca["y"])
-                mover_mouse_real(bx, by, rotulo="JARVIS • Buscar", duration=0.35)
+                mover_mouse_real(bx, by, rotulo="JARVIS • Buscar", duration=0.25)
+                pyautogui.click(bx, by)
+                time.sleep(0.15)
+            elif ret_inicial and len(ret_inicial) == 4 and (ret_inicial[2] - ret_inicial[0]) >= 350:
+                l, t, r, b = ret_inicial
+                bx = l + int((r - l) * 0.18)
+                by = t + int((b - t) * 0.14)
+                mover_mouse_real(bx, by, rotulo="JARVIS • Buscar", duration=0.25)
                 pyautogui.click(bx, by)
                 time.sleep(0.15)
             else:
                 pyautogui.hotkey("ctrl", "f")
-                time.sleep(0.25)
+                time.sleep(0.2)
 
             pyautogui.hotkey("ctrl", "a")
+            pyautogui.press("backspace")
             pyperclip.copy(nome_contato)
             time.sleep(0.06)
             pyautogui.hotkey("ctrl", "v")
@@ -735,27 +846,34 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elem
             while time.monotonic() < fim:
                 time.sleep(0.45)
                 insp_busca = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
-                card = _encontrar_card_contato(
+                aval_busca = _avaliar_candidatos_contato(
                     insp_busca.get("elementos", []),
                     nome_contato,
                     retangulo=insp_busca.get("retangulo"),
                 )
+                if aval_busca["status"] == "ambiguo":
+                    lista_op = ", ".join(aval_busca["opcoes"])
+                    return f"Encontrei mais de um contato parecido ({lista_op}). Diga qual deles antes de enviar. Mensagem não enviada por segurança."
+                card = aval_busca.get("card")
                 if card:
                     break
 
         if not card:
             return (
-                f"Não encontrei o contato '{nome_contato}' nos resultados do WhatsApp "
-                "via UI Automation. Nenhuma mensagem foi enviada por segurança."
+                f"Não encontrei o contato '{nome_contato}' nos resultados do WhatsApp. "
+                "Nenhuma mensagem foi enviada por segurança."
             )
 
         cx, cy = int(card["x"]), int(card["y"])
         nome_card = (card.get("nome") or nome_contato).strip()
-        mover_mouse_real(cx, cy, rotulo=f"JARVIS • {nome_card[:16]}", duration=0.35)
+        if not _garantir_janela_whatsapp_em_foco(hwnd_atual):
+            return "O WhatsApp perdeu o foco antes de abrir a conversa. Mensagem não enviada por segurança."
+        mover_mouse_real(cx, cy, rotulo=f"JARVIS • {nome_card[:16]}", duration=0.28)
         pyautogui.click(cx, cy)
-        time.sleep(0.45)
+        time.sleep(0.4)
 
         insp_chat = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
+        hwnd_chat = insp_chat.get("hwnd") or hwnd_atual
         if not _confirmar_cabecalho_conversa(insp_chat, nome_contato, nome_card=nome_card):
             return (
                 f"Cliquei em '{nome_card}', mas não consegui confirmar "
@@ -763,19 +881,13 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=3.0, elem
             )
 
         campo_msg = _encontrar_campo_mensagem_whatsapp(
-            insp_chat.get("elementos", []), insp_chat.get("retangulo")
+            insp_chat.get("elementos", []), insp_chat.get("retangulo"), permitir_fallback=True
         )
-        if campo_msg:
-            mx, my = int(campo_msg["x"]), int(campo_msg["y"])
-            mover_mouse_real(mx, my, rotulo="JARVIS • Enviando", duration=0.35)
-            pyautogui.click(mx, my)
-            time.sleep(0.1)
-
-        pyperclip.copy(texto_msg)
-        time.sleep(0.06)
-        pyautogui.hotkey("ctrl", "v")
-        time.sleep(0.12)
-        pyautogui.press("enter")
+        ok_envio, erro_envio = _focar_compositor_e_enviar(
+            campo_msg, texto_msg, hwnd_wa=hwnd_chat, retangulo=insp_chat.get("retangulo")
+        )
+        if not ok_envio:
+            return erro_envio
         return f"Mensagem enviada para '{nome_card}' no WhatsApp (conversa confirmada)."
 
 

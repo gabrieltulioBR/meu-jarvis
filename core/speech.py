@@ -217,11 +217,15 @@ def _gerar_sapi_offline(texto, destino_wav):
         return False
 
 
-def _gerar_base_offline(texto, base_wav, genero="M"):
-    """Gera áudio base 100% offline validado: Kokoro -> Piper local -> Windows SAPI5."""
+def _gerar_base_offline(texto, base_wav, genero="M", cancel=None):
+    """Gera áudio base 100% offline validado: Kokoro -> Piper local -> Windows SAPI5, respeitando cancel."""
+    if cancel is not None and cancel.is_set():
+        return None
     if gerar_kokoro_wav(texto, str(base_wav), genero):
         if base_wav.is_file() and validar_wav(base_wav.read_bytes()):
             return "kokoro"
+    if cancel is not None and cancel.is_set():
+        return None
     if piper_instalado():
         try:
             _run(PIPER, "-m", MODEL, "-f", base_wav, data=(texto + "\n").encode("utf-8"))
@@ -229,6 +233,8 @@ def _gerar_base_offline(texto, base_wav, genero="M"):
                 return "piper"
         except Exception:
             pass
+    if cancel is not None and cancel.is_set():
+        return None
     if _gerar_sapi_offline(texto, base_wav):
         return "sapi"
     return None
@@ -364,7 +370,7 @@ class Sintese:
 
             # 2) Geração da base conforme modo e conectividade
             if modo == "piper":
-                origem_off = _gerar_base_offline(texto, base_wav)
+                origem_off = _gerar_base_offline(texto, base_wav, cancel=cancel)
                 if origem_off:
                     base = base_wav
                     motor_base = {"piper": "Piper local", "kokoro": "Kokoro PT-BR", "sapi": "SAPI5 local"}[origem_off]
@@ -386,7 +392,7 @@ class Sintese:
                 if cancel.is_set():
                     return None
                 if not edge_ok:
-                    origem_off = _gerar_base_offline(texto, base_wav)
+                    origem_off = _gerar_base_offline(texto, base_wav, cancel=cancel)
                     if origem_off:
                         base = base_wav
                         motor_base = {"piper": "Piper local", "kokoro": "Kokoro PT-BR", "sapi": "SAPI5 local"}[origem_off]

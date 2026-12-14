@@ -77,6 +77,8 @@ _SOM_LOCK = threading.Lock()
 _ULTIMO_MAPA_SOM = {}
 _ULTIMA_JANELA_REAL = {}
 _OCR_ENGINE = None
+_OCR_CACHE = {}
+_OCR_CACHE_TTL = 1.5
 _FONTE_SOM_CACHE = None
 
 
@@ -159,6 +161,55 @@ def mover_mouse_real(x, y, rotulo=None, duration=0.35):
         pyautogui.moveTo(cx, cy, duration=duration, tween=tween)
     else:
         pyautogui.moveTo(cx, cy, duration=duration)
+
+
+def obter_hwnd_primeiro_plano() -> int:
+    """Retorna o HWND atualmente em primeiro plano no Windows (0 se indisponível)."""
+    try:
+        return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+    except Exception:
+        return 0
+
+
+def janela_em_primeiro_plano(hwnd) -> bool:
+    """Confirma se o HWND esperado está realmente em primeiro plano (evita digitação acidental em outro app)."""
+    if not hwnd or isinstance(hwnd, bool):
+        return True
+    atual = obter_hwnd_primeiro_plano()
+    return atual == int(hwnd)
+
+
+def verificar_foco_entrada_gui(bloquear_busca=True) -> dict:
+    """Verifica rapidamente via UIA GetFocusedControl se o foco atual aceita texto (e não está na busca/botão)."""
+    try:
+        import uiautomation as auto
+
+        with auto.UIAutomationInitializerInThread(debug=False):
+            ctrl = auto.GetFocusedControl()
+            if not ctrl:
+                return {"ok": True, "tipo": "", "nome": "", "motivo": ""}
+            tipo = str(getattr(ctrl, "ControlTypeName", "") or "")
+            nome = str(getattr(ctrl, "Name", "") or "").strip()
+            auto_id = str(getattr(ctrl, "AutomationId", "") or "").strip()
+            desc_norm = _norm(f"{nome} {auto_id}")
+            if bloquear_busca and any(p in desc_norm for p in ("pesquis", "search", "procur", "buscar")):
+                return {
+                    "ok": False,
+                    "tipo": tipo,
+                    "nome": nome,
+                    "motivo": "O foco ainda está na barra de busca, não no campo de mensagem.",
+                }
+            tipos_bloqueados = {"ButtonControl", "MenuItemControl", "TabItemControl", "TitleBarControl", "CheckBoxControl"}
+            if tipo in tipos_bloqueados:
+                return {
+                    "ok": False,
+                    "tipo": tipo,
+                    "nome": nome,
+                    "motivo": f"O foco caiu em um controle não editável ({tipo}).",
+                }
+            return {"ok": True, "tipo": tipo, "nome": nome, "motivo": ""}
+    except Exception:
+        return {"ok": True, "tipo": "", "nome": "", "motivo": ""}
 
 
 def _nome_processo(pid):
@@ -483,16 +534,62 @@ def _coletar_elementos_uia(raiz, max_elementos=55, profundidade_max=9, tipos_fil
     return elementos
 
 
-def extrair_texto_ocr(img, offset_x=0, offset_y=0):
-    """Extrai textos e coordenadas via RapidOCR no worker Python 3.12 (.piper) com fallback local."""
+def _reescalar_itens_ocr(itens, offset_x, offset_y, escala_inv):
+    if abs(escala_inv - 1.0) < 1e-3:
+        return itens
+    ajustados = []
+    for it in itens:
+        copia = dict(it)
+        bbox = copia.get("bbox")
+        if bbox and len(bbox) == 4:
+            x1 = int(offset_x + (bbox[0] - offset_x) * escala_inv)
+            y1 = int(offset_y + (bbox[1] - offset_y) * escala_inv)
+            x2 = int(offset_x + (bbox[2] - offset_x) * escala_inv)
+            y2 = int(offset_y + (bbox[3] - offset_y) * escala_inv)
+            copia["bbox"] = [x1, y1, x2, y2]
+            copia["x"] = (x1 + x2) // 2
+            copia["y"] = (y1 + y2) // 2
+        else:
+            copia["x"] = int(offset_x + (int(copia.get("x", 0)) - offset_x) * escala_inv)
+            copia["y"] = int(offset_y + (int(copia.get("y", 0)) - offset_y) * escala_inv)
+        ajustados.append(copia)
+    return ajustados
+
+
+def extrair_texto_ocr(img, offset_x=0, offset_y=0, largura_max=1024):
+    """Extrai textos e coordenadas via RapidOCR no worker Python 3.12 com downscale rápido e cache curto."""
     if img is None:
         return []
+    agora = time.monotonic()
+    chave_cache = None
+    try:
+        mini = img.convert("RGB").resize((120, 68))
+        chave_cache = (hashlib.sha1(mini.tobytes()).hexdigest(), int(offset_x), int(offset_y), img.width, img.height)
+        cached = _OCR_CACHE.get(chave_cache)
+        if cached and (agora - cached[0]) <= _OCR_CACHE_TTL:
+            return [dict(it) for it in cached[1]]
+    except Exception:
+        chave_cache = None
+
+    img_proc = img
+    escala_inv = 1.0
+    if largura_max and img.width > int(largura_max):
+        novo_w = int(largura_max)
+        escala_inv = img.width / float(novo_w)
+        novo_h = max(1, int(img.height / escala_inv))
+        img_proc = img.convert("RGB").resize((novo_w, novo_h), Image.Resampling.BILINEAR)
+
     try:
         from core.ai_worker import extrair_ocr_worker
 
-        achados = extrair_ocr_worker(img, offset_x=offset_x, offset_y=offset_y)
+        achados = extrair_ocr_worker(img_proc, offset_x=offset_x, offset_y=offset_y)
         if achados:
-            return achados
+            achados = _reescalar_itens_ocr(achados, offset_x, offset_y, escala_inv)
+            if chave_cache is not None:
+                if len(_OCR_CACHE) >= 6:
+                    _OCR_CACHE.clear()
+                _OCR_CACHE[chave_cache] = (agora, achados)
+            return [dict(it) for it in achados]
     except Exception:
         pass
 
