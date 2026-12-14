@@ -1,9 +1,15 @@
 .venv/
 .piper/
 .uv-cache/
+.webview-test/
+.serena/
+.previews/
 __pycache__/
 *.pyc
+*.pyo
+*.bak
+backup-*/
+*.zip
 .env
 jarvis_memory.db
-jarvis_print.png
-
+jarvis_print*.png

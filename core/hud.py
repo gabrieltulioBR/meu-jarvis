@@ -5,6 +5,17 @@ import time
 TAMANHOS = {"barra": (520, 54), "orbe": (520, 460), "mini": (165, 44)}
 TOPO = 42
 INICIO_HUD = 60
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
+
+
+def excluir_da_captura(hwnd):
+    """Torna o HUD invisível para capturas de tela (mss/print), mantendo-o visível ao usuário."""
+    if not hwnd:
+        return False
+    try:
+        return bool(ctypes.windll.user32.SetWindowDisplayAffinity(int(hwnd), WDA_EXCLUDEFROMCAPTURE))
+    except Exception:
+        return False
 
 
 class JanelaFlutuante:
@@ -27,6 +38,7 @@ class JanelaFlutuante:
         self.form.FormClosed += self._encerrar
         self.form.DpiChanged += self._dpi
         self.form.Opacity = 1.0 if SystemInformation.HighContrast else 0.88
+        excluir_da_captura(self.form.Handle.ToInt64())
         area = Screen.PrimaryScreen.WorkingArea
         largo, alto = self._tamanho("barra")
         self.form.ClientSize = Size(largo, alto)
