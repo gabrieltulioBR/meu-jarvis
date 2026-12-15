@@ -10,7 +10,10 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 KOKORO_DIR = ROOT / "tiny-voca-ptbr-kokoro"
+PARAKEET_DIR = ROOT / "vozes" / "parakeet-tdt-0.6b-v3-int8"
 ESPEAK_WIN = r"C:\Program Files\eSpeak NG"
 if os.path.isdir(ESPEAK_WIN) and ESPEAK_WIN not in os.environ.get("PATH", ""):
     os.environ["PATH"] = ESPEAK_WIN + os.pathsep + os.environ.get("PATH", "")
@@ -170,6 +173,48 @@ class AIWorkerServer:
             self._tocar_uso("vad")
             return self._modelos["vad"]
 
+    def _obter_speaker(self):
+        with self._lock:
+            if "speaker" not in self._modelos:
+                import sherpa_onnx
+
+                modelo_path = ROOT / "vozes" / "speaker_campplus.onnx"
+                if not self._validar_arquivo_onnx(modelo_path, 5_000_000):
+                    raise FileNotFoundError("vozes/speaker_campplus.onnx não encontrado ou incompleto")
+                cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+                    model=str(modelo_path),
+                    num_threads=2,
+                    provider="cpu",
+                )
+                self._modelos["speaker"] = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
+            self._tocar_uso("speaker")
+            return self._modelos["speaker"]
+
+    def _handle_speaker_embed(self, params):
+        import numpy as np
+
+        pcm_b64 = str(params.get("pcm_b64") or "")
+        sr = int(params.get("sr", 16000))
+        if not pcm_b64:
+            raise ValueError("pcm_b64 ausente")
+        pcm = base64.b64decode(pcm_b64)
+        samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        if samples.size < int(sr * 0.25):
+            return {"ok": False, "motivo": "Áudio curto demais para embedding neural."}
+        ext = self._obter_speaker()
+        stream = ext.create_stream()
+        stream.accept_waveform(sr, samples)
+        stream.input_finished()
+        emb = np.asarray(ext.compute(stream), dtype=np.float32)
+        norma = float(np.linalg.norm(emb)) or 1.0
+        self._tocar_uso("speaker")
+        return {
+            "ok": True,
+            "engine": "sherpa_campplus_onnx",
+            "dim": int(emb.size),
+            "embedding": (emb / norma).tolist(),
+        }
+
     def _obter_kokoro(self):
         with self._lock:
             if "kokoro" not in self._modelos:
@@ -199,23 +244,88 @@ class AIWorkerServer:
             self._tocar_uso("kokoro")
             return self._modelos["kokoro"]
 
+    @staticmethod
+    def _parakeet_disponivel() -> bool:
+        return all(
+            (PARAKEET_DIR / arq).is_file()
+            for arq in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+        )
+
+    def _obter_parakeet(self):
+        with self._lock:
+            if "parakeet" not in self._modelos:
+                import sherpa_onnx
+
+                if not self._parakeet_disponivel():
+                    raise FileNotFoundError(f"Modelo Parakeet TDT v3 ausente em {PARAKEET_DIR}")
+                self._modelos["parakeet"] = sherpa_onnx.OfflineRecognizer.from_transducer(
+                    encoder=str(PARAKEET_DIR / "encoder.int8.onnx"),
+                    decoder=str(PARAKEET_DIR / "decoder.int8.onnx"),
+                    joiner=str(PARAKEET_DIR / "joiner.int8.onnx"),
+                    tokens=str(PARAKEET_DIR / "tokens.txt"),
+                    num_threads=4,
+                    sample_rate=16000,
+                    feature_dim=80,
+                    decoding_method="greedy_search",
+                    model_type="nemo_transducer",
+                    provider="cpu",
+                )
+            self._tocar_uso("parakeet")
+            return self._modelos["parakeet"]
+
+    def _transcrever_parakeet(self, wav_path: str) -> str:
+        import numpy as np
+        import soundfile as sf
+
+        audio, sr = sf.read(wav_path, dtype="float32")
+        if audio.ndim > 1:
+            audio = np.mean(audio, axis=1)
+        if int(sr) != 16000 and audio.size > 0:
+            n_out = max(1, int(round(audio.size * 16000.0 / float(sr))))
+            x_old = np.linspace(0.0, 1.0, audio.size, endpoint=False)
+            x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
+            audio = np.interp(x_new, x_old, audio).astype(np.float32)
+        rec = self._obter_parakeet()
+        stream = rec.create_stream()
+        stream.accept_waveform(16000, audio)
+        rec.decode_stream(stream)
+        self._tocar_uso("parakeet")
+        return str(getattr(stream.result, "text", "") or "").strip()
+
     def _handle_transcribe(self, params):
         wav_path = str(params.get("wav_path") or "").strip()
         if not wav_path or not os.path.isfile(wav_path):
             raise FileNotFoundError(f"Arquivo de áudio ausente: {wav_path}")
         prompt = str(params.get("prompt") or "")
         language = params.get("language") or None
+        engine_pref = str(params.get("engine") or os.getenv("JARVIS_LOCAL_STT_ENGINE", "auto")).strip().lower()
+
+        # 1) NVIDIA Parakeet TDT 0.6B v3 INT8 (sherpa-onnx): 5-10x mais rápido em CPU, PT-BR nativo e zero alucinações
+        if engine_pref in ("auto", "parakeet") and self._parakeet_disponivel():
+            try:
+                texto_pk = self._transcrever_parakeet(wav_path)
+                if texto_pk:
+                    return {"texto": texto_pk, "idioma": "pt", "engine": "parakeet_tdt_v3"}
+            except Exception:
+                if engine_pref == "parakeet":
+                    raise
+
+        # 2) Fallback / alternativa: faster-whisper int8 com beam_size=3 e temperature=0.0
         model = self._obter_whisper()
         segments, info = model.transcribe(
             wav_path,
-            language=language,
+            language=language or "pt",
             initial_prompt=prompt or None,
-            beam_size=1,
+            beam_size=3,
+            temperature=0.0,
             vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 550, "speech_pad_ms": 300},
+            condition_on_previous_text=False,
+            no_speech_threshold=0.6,
         )
         texto = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
         self._tocar_uso("whisper")
-        return {"texto": texto, "idioma": getattr(info, "language", "")}
+        return {"texto": texto, "idioma": getattr(info, "language", "pt"), "engine": "faster_whisper"}
 
     def _handle_ocr(self, params):
         img_path = str(params.get("image_path") or "").strip()
@@ -542,6 +652,25 @@ class AIWorkerServer:
         res["motivo"] = "Rosto validado." if res["autorizado"] else "Rosto não reconhecido."
         return res
 
+    def _handle_face_live_scan(self, params):
+        from core.face_hud import executar_scanner_visual_webcam
+
+        yunet = ROOT / "vozes" / "face_detection_yunet.onnx"
+        sface = ROOT / "vozes" / "face_recognition_sface.onnx"
+        return executar_scanner_visual_webcam(
+            modo=str(params.get("modo", "verificar")),
+            ref_path=str(params.get("ref_path") or ""),
+            output_path=str(params.get("output_path") or ""),
+            yunet_path=str(yunet) if self._validar_arquivo_onnx(yunet, 100_000) else "",
+            sface_path=str(sface) if self._validar_arquivo_onnx(sface, 10_000_000) else "",
+            duracao_s=float(params.get("duracao_s", 4.5)),
+            camera_index=int(params.get("camera_index", 0)),
+            headless=bool(params.get("headless", False)),
+            comparador_fallback=self._comparar_rostos_cv2,
+            multi_angulo=bool(params.get("multi_angulo", True)),
+            embeddings_ref_poses=params.get("embeddings_ref_poses") or None,
+        )
+
     def processar(self, req):
         req_id = req.get("id")
         metodo = req.get("method", "")
@@ -559,12 +688,16 @@ class AIWorkerServer:
                 res = self._handle_tts_kokoro(params)
             elif metodo == "vad":
                 res = self._handle_vad(params)
+            elif metodo == "speaker_embed":
+                res = self._handle_speaker_embed(params)
             elif metodo == "face_capture":
                 res = self._handle_face_capture(params)
             elif metodo == "face_verify":
                 res = self._handle_face_verify(params)
             elif metodo == "face_ensure_models":
                 res = self._handle_face_ensure_models(params)
+            elif metodo == "face_live_scan":
+                res = self._handle_face_live_scan(params)
             elif metodo == "unload":
                 descarregados = self.descarregar_modelo(params.get("modelo"))
                 res = {"ok": True, "descarregados": descarregados}

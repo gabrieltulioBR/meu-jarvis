@@ -19,7 +19,7 @@ def _sondar_internet(timeout=1.2) -> bool:
 class MonitorConectividade:
     """Mantém status 'online'/'offline' em cache (~15s) com atualização imediata em falhas de rede."""
 
-    def __init__(self, intervalo=15.0):
+    def __init__(self, intervalo=5.0):
         self._intervalo = float(intervalo)
         self._lock = threading.Lock()
         self._online = None

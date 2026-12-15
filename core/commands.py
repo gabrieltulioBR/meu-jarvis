@@ -37,10 +37,19 @@ def direto(texto, executar):
         return f"Hoje é {dia}, {agora:%d/%m/%Y}."
     if t in ("status", "status do pc", "status pc", "como esta o pc", "status do sistema", "como ta o computador", "uso de ram", "uso de cpu"):
         return executar("status_pc", {})
-    if t in ("tirar print", "tire um print", "tira um print", "tirar um print", "capturar tela"):
+    if t in (
+        "tirar print", "tire um print", "tira um print", "tirar um print", "capturar tela",
+        "tire print da minha tela", "tira print da minha tela", "tirar print da minha tela",
+        "tire um print da minha tela", "tira um print da minha tela", "tirar um print da minha tela",
+        "tire uma print da minha tela", "tira uma print da minha tela", "print da minha tela", "capturar minha tela",
+    ):
         return executar("tirar_print", {})
     if t in ("abrir teclado virtual", "abra o teclado virtual", "teclado virtual", "teclado na tela"):
         return executar("abrir_teclado_virtual", {})
+    if t in ("abrir chat", "abra o chat", "abrir janela de chat", "abrir workspace", "abrir studio", "abrir interface", "novo chat"):
+        return executar("abrir_interface_chat", {"novo": t == "novo chat"})
+    if t in ("flutuar no topo", "ir para o topo", "modo flutuante", "minimizar chat"):
+        return executar("flutuar_no_topo", {})
     if t in ("teste de voz", "testar voz", "testar minha voz", "testar reconhecimento de voz", "verificar minha voz"):
         return executar("gerenciar_biometria_voz", {"acao": "testar"})
     if t in ("cadastrar minha voz", "registrar minha voz", "gravar minha voz"):

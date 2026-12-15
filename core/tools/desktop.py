@@ -289,12 +289,26 @@ def abrir_app(alvo, tipo="app"):
         "vs code": [shutil.which("code") or "code"],
         "visual studio code": [shutil.which("code") or "code"],
     }
+    if chave in ("openreel", "openreel video", "editor de video", "editor de vídeo"):
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        cand_openreel = [
+            os.path.join(local_app, "Programs", "OpenReel", "OpenReel.exe"),
+            os.path.join(local_app, "Programs", "openreel-video", "OpenReel.exe"),
+        ]
+        for exe in cand_openreel:
+            if exe and os.path.isfile(exe):
+                subprocess.Popen([exe], shell=False)
+                return "OpenReel Desktop aberto."
+        os.startfile("https://openreel-3pq.pages.dev/")
+        return "OpenReel Video (WebGPU sem marca d'água) aberto no navegador."
     mapa_uri = {
         "spotify": "spotify:",
         "discord": "discord:",
         "whatsapp": "whatsapp:",
         "youtube": "https://youtube.com",
         "github": "https://github.com",
+        "excalidraw": "https://excalidraw.com",
+        "penpot": "https://design.penpot.app",
     }
     if chave in mapa_exec:
         subprocess.Popen(mapa_exec[chave], shell=False)
@@ -587,7 +601,7 @@ def _avaliar_candidatos_contato(elementos, contato, retangulo=None):
     pontuados = []
     for el in base_busca:
         score = similaridade_contato(el.get("nome", ""), contato)
-        if score >= 0.72:
+        if score >= 0.68:
             exato = 1 if _norm(el.get("nome", "")) == alvo_norm else 0
             chave = (exato, round(score, 3), prioridade.get(el.get("tipo"), 0), -int(el.get("y", 0)))
             pontuados.append((chave, score, el))
@@ -611,10 +625,14 @@ def _avaliar_candidatos_contato(elementos, contato, retangulo=None):
                 return {"status": "ambiguo", "card": None, "opcoes": opcoes}
         return {"status": "ok", "card": melhor_el, "opcoes": []}
 
+    # Fallback para resultado único na coluna esquerda (inclui OCRText no WhatsApp WebView2 após filtrar busca)
+    re_hora = re.compile(r"^\d{1,2}[:.]?\d{2}$")
     itens_unicos = [
         el for el in candidatos_esq
-        if el.get("tipo") in ("ListItemControl", "GroupControl")
+        if el.get("tipo") in ("ListItemControl", "GroupControl", "OCRText")
         and len(_norm(el.get("nome", ""))) >= 2
+        and not re_hora.fullmatch(str(el.get("nome", "")).strip())
+        and (el.get("tipo") != "OCRText" or similaridade_contato(el.get("nome", ""), contato) >= 0.56)
     ]
     cards_distintos = []
     for el in sorted(itens_unicos, key=lambda e: e.get("y", 0)):
@@ -639,7 +657,7 @@ def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
     def _confere(nome_el):
         if _eh_subtitulo_grupo(nome_el):
             return False
-        return any(_bate_contato(nome_el, a, limiar=0.72) for a in alvos)
+        return any(_bate_contato(nome_el, a, limiar=0.65) for a in alvos)
 
     tipos_cab = ("TextControl", "ButtonControl", "GroupControl", "ListItemControl", "OCRText")
     if ret and len(ret) == 4:
@@ -753,7 +771,7 @@ def _focar_compositor_e_enviar(campo_msg, texto_msg, hwnd_wa=0, retangulo=None):
     return True, ""
 
 
-def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=2.5, elemento_id=None):
+def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elemento_id=None):
     """Envia mensagem no WhatsApp com foco verificado via HWND, OCR/Set-of-Mark e confirmação de cabeçalho."""
     import pyautogui
     import pyperclip
@@ -761,6 +779,18 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=2.5, elem
     nome_contato, texto_msg = separar_contato_e_mensagem(contato, mensagem)
     if not texto_msg:
         return "Informe a mensagem para enviar no WhatsApp."
+
+    # Consulta rápida ao CRM local para resolver apelidos cadastrados (ex.: "Diane" -> "Dayane")
+    if nome_contato and elemento_id is None:
+        try:
+            from core.life_suite import gerenciar_contatos_crm
+
+            res_crm = gerenciar_contatos_crm("resolver_apelido", nome=nome_contato)
+            nome_crm = str(res_crm.get("nome_principal") or "").strip()
+            if nome_crm and nome_crm.lower() != nome_contato.lower():
+                nome_contato = nome_crm
+        except Exception:
+            pass
 
     with controle_visual(rotulo="JARVIS • WhatsApp"):
         hwnd_wa = _focar_ou_abrir_whatsapp()
@@ -850,8 +880,11 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=2.5, elem
 
             card = None
             fim = time.monotonic() + float(timeout_busca)
-            while time.monotonic() < fim:
-                time.sleep(0.45)
+            tentativas_busca = 0
+            while tentativas_busca < 2 or time.monotonic() < fim:
+                time.sleep(0.55 if tentativas_busca == 0 else 0.45)
+                tentativas_busca += 1
+                _garantir_janela_whatsapp_em_foco(hwnd_atual)
                 insp_busca = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
                 aval_busca = _avaliar_candidatos_contato(
                     insp_busca.get("elementos", []),
@@ -863,6 +896,8 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=2.5, elem
                     return f"Encontrei mais de um contato parecido ({lista_op}). Diga qual deles antes de enviar. Mensagem não enviada por segurança."
                 card = aval_busca.get("card")
                 if card:
+                    break
+                if tentativas_busca >= 5:
                     break
 
         if not card:
@@ -896,6 +931,73 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=2.5, elem
         if not ok_envio:
             return erro_envio
         return f"Mensagem enviada para '{nome_card}' no WhatsApp (conversa confirmada)."
+
+
+
+
+def _extrair_mensagens_painel_whatsapp(inspecao):
+    """Extrai contato do cabeçalho e últimas mensagens visíveis apenas do painel direito do chat (sem sidebar/timestamps)."""
+    elementos = inspecao.get("elementos", [])
+    ret = inspecao.get("retangulo")
+    if ret and len(ret) == 4:
+        l, t, r, b = ret
+        largura = max(1, r - l)
+        altura = max(1, b - t)
+        min_x = l + min(int(largura * 0.34), 460)
+        cab_y = t + max(150, int(altura * 0.18))
+        comp_y = t + int(altura * 0.88)
+    else:
+        min_x, cab_y, comp_y = 320, 150, 900
+
+    re_hora = re.compile(r"^\d{1,2}[:.]?\d{2}$")
+    ignorar = {"digite uma mensagem", "type a message", "hoje", "ontem", "online", "digitando..."}
+    cabecalho = ""
+    mensagens = []
+
+    for el in sorted(elementos, key=lambda e: (int(e.get("y", 0)), int(e.get("x", 0)))):
+        x, y = int(el.get("x", 0)), int(el.get("y", 0))
+        txt = str(el.get("nome", "") or "").strip()
+        if x < min_x or not txt or len(txt) < 2:
+            continue
+        low = _norm(txt)
+        if low in ignorar or re_hora.fullmatch(txt):
+            continue
+        if y <= cab_y:
+            if not cabecalho and low not in ROTULOS_IGNORADOS_WHATSAPP:
+                cabecalho = txt
+        elif y < comp_y:
+            if not mensagens or mensagens[-1] != txt:
+                mensagens.append(txt)
+
+    return cabecalho, mensagens[-10:]
+
+
+def ler_conversa_whatsapp(contato=""):
+    """Lê o contato aberto e as últimas mensagens visíveis no WhatsApp para gerar resposta/reação contextual."""
+    import pyautogui
+
+    nome_contato = str(contato or "").strip()
+    with controle_visual(rotulo="JARVIS • Lendo WhatsApp"):
+        hwnd_wa = _focar_ou_abrir_whatsapp()
+        insp = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
+        if nome_contato and not _confirmar_cabecalho_conversa(insp, nome_contato):
+            aval = _avaliar_candidatos_contato(insp.get("elementos", []), nome_contato, retangulo=insp.get("retangulo"))
+            if aval["status"] == "ambiguo":
+                opcoes = ", ".join(aval["opcoes"])
+                return f"Encontrei mais de um contato parecido ({opcoes}). Diga qual deles deseja ler."
+            card = aval.get("card")
+            if card and _garantir_janela_whatsapp_em_foco(hwnd_wa):
+                mover_mouse_real(int(card["x"]), int(card["y"]), rotulo=f"JARVIS • {nome_contato[:16]}", duration=0.25)
+                pyautogui.click(int(card["x"]), int(card["y"]))
+                time.sleep(0.4)
+                insp = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
+
+        cabecalho, msgs = _extrair_mensagens_painel_whatsapp(insp)
+        alvo = cabecalho or nome_contato or "conversa ativa"
+        if not msgs:
+            return f"Conversa ativa no WhatsApp com '{alvo}', mas não encontrei mensagens legíveis na tela."
+        lista = "\n".join(f"- {m}" for m in msgs)
+        return f"Conversa ativa no WhatsApp com '{alvo}'. Últimas mensagens visíveis:\n{lista}"
 
 
 def enviar_whatsapp(contato="", mensagem="", elemento_id=None):

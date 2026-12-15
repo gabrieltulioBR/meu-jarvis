@@ -9,7 +9,7 @@
 <body class="modo-barra motion-vivo estado-idle">
   <div class="ambient-glow" aria-hidden="true"></div>
 
-  <!-- MODO MINI (PÍLULA GLASS) -->
+  <!-- MODO MINI (BOLINHA FLUTUANTE) -->
   <div id="miniPill" class="mini-pill glass-surface" ondblclick="window.restaurar()">
     <button class="mini-orb-btn" onclick="window.restaurar()" title="Restaurar J.A.R.V.I.S.">
       <canvas id="miniOrb" width="56" height="56"></canvas>
@@ -25,20 +25,27 @@
     </button>
   </div>
 
-  <!-- BARRA GLASS (TOPO QUANDO RECOLHIDA / EMBAIXO QUANDO HUD ABERTO) -->
+  <!-- BARRA FLUTUANTE MINIMALISTA (APENAS CONTROLES ESSENCIAIS) -->
   <div id="topBar" class="top-bar glass-surface">
     <div class="drag-grip pywebview-drag-region" title="Arrastar janela">
       <span></span><span></span><span></span>
       <span></span><span></span><span></span>
     </div>
 
-    <button class="bar-orb-btn" onclick="window.toggleHUD()" title="Abrir / Fechar HUD">
+    <button class="bar-orb-btn" onclick="window.toggleHUD()" title="Ver o que o J.A.R.V.I.S. está fazendo">
       <canvas id="barOrb" width="64" height="64"></canvas>
+    </button>
+
+    <button id="btnCall" class="call-pill-btn" onclick="window.alternarChamada()" title="Ligar / Desligar chamada de voz com o J.A.R.V.I.S.">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
+      </svg>
+      <span id="callLabel">Ligar</span>
     </button>
 
     <div class="input-wrap">
       <input id="cmd" type="text" autocomplete="off" spellcheck="false"
-             placeholder="Fale ou digite para o Jarvis..." />
+             placeholder="Fale ou digite…" />
       <span id="avisoBadge" class="aviso-badge" hidden></span>
     </div>
 
@@ -54,15 +61,16 @@
       </svg>
     </button>
 
-    <button id="btnWake" class="pill-btn" onclick="window.toggleWake()" title="Alternar entre Livre e Só Jarvis">
-      <span class="wave-bars" aria-hidden="true"><i></i><i></i><i></i></span>
-      <span id="wakeLabel">Livre</span>
+    <button id="btnHud" class="icon-btn" onclick="window.toggleHUD()" title="Ver o que está acontecendo ao vivo">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"></path>
+        <circle cx="12" cy="12" r="3"></circle>
+      </svg>
     </button>
 
-    <button id="btnHud" class="pill-btn" onclick="window.toggleHUD()" title="Expandir / recolher HUD">
-      <span>HUD</span>
-      <svg class="chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="6 9 12 15 18 9"></polyline>
+    <button id="btnStudio" class="icon-btn btn-studio" onclick="window.abrirChatSeparado('chats')" title="Abrir Chat e Configurações (Ctrl+Shift+J)">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
       </svg>
     </button>
 
@@ -72,7 +80,7 @@
       </svg>
     </button>
 
-    <button class="icon-btn btn-close" onclick="window.fecharApp()" title="Fechar J.A.R.V.I.S.">
+    <button class="icon-btn btn-close" onclick="window.fecharApp()" title="Desligar J.A.R.V.I.S.">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
         <line x1="18" y1="6" x2="6" y2="18"></line>
         <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -80,7 +88,7 @@
     </button>
   </div>
 
-  <!-- PAINEL HUD GLASS EXPANDIDO -->
+  <!-- PAINEL AO VIVO (ACOMPANHAR O QUE O J.A.R.V.I.S. ESTÁ ESCREVENDO / EXECUTANDO) -->
   <main id="hudPanel" class="hud-panel glass-surface" aria-hidden="true">
     <header class="hud-header pywebview-drag-region">
       <div class="hud-brand">
@@ -89,28 +97,21 @@
         <span id="statCpu" class="stat-chip">CPU --%</span>
         <span class="hud-sep">|</span>
         <span id="statRam" class="stat-chip">RAM --%</span>
-        <span id="routeBadge" class="route-chip" title="Rota de IA ativa">Auto</span>
+        <span id="offlineBadge" class="sync-chip" hidden>Offline</span>
+        <span id="syncBadge" class="sync-chip" title="Sessões offline aguardando envio" hidden>Sync</span>
       </div>
 
       <div class="hud-controls">
-        <button id="btnVoiceChip" class="voice-chip" onclick="window.toggleSettings()" title="Ajustes de voz e interface">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+        <button class="voice-chip" onclick="window.abrirChatSeparado('chats')" title="Abrir Chat principal sincronizado">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
           </svg>
-          <span id="voiceNameLabel">Kokoro Masc. (PT-BR)</span>
-        </button>
-
-        <button class="icon-btn" onclick="window.toggleSettings()" title="Configurações">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-          </svg>
+          <span>Abrir Chat</span>
         </button>
       </div>
     </header>
 
-    <!-- ORB LÍQUIDA iOS 18 / MACBOOK -->
+    <!-- BOLINHA / ORBE VIVA DO J.A.R.V.I.S. -->
     <section class="orb-stage">
       <div class="orb-halo"></div>
       <canvas id="mainOrb" width="320" height="320"></canvas>
@@ -119,57 +120,15 @@
         <span id="statusText" class="status-text">Pronto</span>
       </div>
       <div id="micLiveBar" class="mic-live-bar" hidden></div>
+      <div id="liveStepsFeed" class="live-steps-feed" hidden></div>
     </section>
 
-    <!-- HISTÓRICO DE CONVERSA COM SCROLL LIVRE -->
-    <section id="chatFeed" class="chat-feed"></section>
-
-    <!-- GAVETA DE AJUSTES GLASS -->
-    <aside id="settingsDrawer" class="settings-drawer" hidden>
-      <div class="settings-top">
-        <span class="settings-title">Ajustes de Voz &amp; Movimento</span>
-        <button class="mini-action" onclick="window.testarVozPreview()">Ouvir prévia</button>
+    <!-- FEED AO VIVO DO QUE ELE ESTÁ ESCREVENDO / EXECUTANDO -->
+    <section id="chatFeed" class="chat-feed">
+      <div id="chatEmptyState" class="chat-empty">
+        <p class="chat-empty-title">Pronto para ouvir ou executar comandos.</p>
       </div>
-
-      <div class="setting-row">
-        <label for="selVoz">Voz</label>
-        <select id="selVoz"></select>
-      </div>
-
-      <div class="setting-row">
-        <label for="selMovimento">Animação</label>
-        <select id="selMovimento">
-          <option value="vivo">Fluida (iOS 18)</option>
-          <option value="suave">Suave</option>
-          <option value="parado">Estática</option>
-        </select>
-      </div>
-
-      <label class="check-row">
-        <input id="chkWake" type="checkbox" />
-        <span>Responder apenas ao dizer "Jarvis"</span>
-      </label>
-
-      <label id="lblLocalStt" class="check-row">
-        <input id="chkLocalStt" type="checkbox" />
-        <span>Transcrever só neste PC (Vosk local)</span>
-      </label>
-
-      <div class="settings-status-row">
-        <span class="stat-chip">Worker 3.12: <strong id="workerBadge">descarregado</strong></span>
-      </div>
-
-      <div class="bio-quick-row">
-        <button class="bio-btn" onclick="window.acaoBiometria('teste_voz')" title="Executar teste de voz">Teste de Voz</button>
-        <button class="bio-btn" onclick="window.acaoBiometria('cadastrar_rosto')" title="Cadastrar rosto pela webcam">Cadastrar Rosto</button>
-        <button class="bio-btn bio-sec" onclick="window.acaoBiometria('protocolo_seguranca')" title="Iniciar protocolo de segurança facial">Protocolo</button>
-      </div>
-
-      <div class="settings-actions">
-        <button class="btn-secondary" onclick="window.toggleSettings()">Fechar</button>
-        <button class="btn-primary" onclick="window.salvarConfiguracoes()">Aplicar</button>
-      </div>
-    </aside>
+    </section>
   </main>
 
   <script src="orb.js"></script>

@@ -12,5 +12,5 @@
 - **Orçamento de Memória (8 GB RAM):**
   - Nunca subir instâncias duplicadas de Chromium/Playwright em runtime; use o **Mozilla Firefox** aberto (UIA DOM Mode / Marionette `127.0.0.1:2828`).
   - Engines locais (`faster-whisper` `int8`, `kokoro-onnx`, `rapidocr-onnxruntime`, `Silero VAD v6 ONNX`) rodam no worker `.piper` Python 3.12 com lazy-loading e auto-unload em 60 s (`del model; gc.collect()`).
-  - Módulos opcionais (`core/vision_auth.py`, `core/voice_auth.py`, `core/remote_bridge.py`, `core/mcp_client.py`) devem manter **0 MB de RAM** com imports lazy quando desativados em `preferencias.json`.
+  - Módulos opcionais (`core/vision_auth.py`, `core/voice_auth.py`, `core/cloud_memory.py`, `core/remote_bridge.py`, `core/mcp_client.py`) devem manter **0 MB de RAM** com imports lazy quando desativados em `preferencias.json`.
   - Todo áudio TTS deve passar por `validar_wav()` (> 1024 bytes) e manter fallback offline garantido (Kokoro/Piper/SAPI5).

@@ -89,7 +89,15 @@ class Converter:
         pad = 3200
         signal = np.pad(x, pad, mode="reflect")
         hz = self.f0.infer_from_audio(signal, f0_max=520, thred=0.45)
-        hz *= 2 ** (shift / 12)
+        # Suavização mediana 3 pontos em frames vozeados para eliminar picos metálicos/robóticos
+        if len(hz) >= 3:
+            hz_smooth = hz.copy()
+            for i in range(1, len(hz) - 1):
+                if hz[i] > 0 and hz[i - 1] > 0 and hz[i + 1] > 0:
+                    hz_smooth[i] = float(np.median(hz[i - 1 : i + 2]))
+            hz = hz_smooth
+        shift_eff = int(shift or int(os.environ.get("JARVIS_RVC_SHIFT", "0") or 0))
+        hz *= 2 ** (shift_eff / 12)
         lo, hi = np.log1p(np.array([50., 1100.]) / 700)
         bins = 1 + 254 * (np.log1p(hz / 700) - lo) / (hi - lo)
         pitch = torch.from_numpy(bins.clip(1, 255).round()).long()

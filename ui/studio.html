@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>J.A.R.V.I.S. • Chat &amp; Configurações</title>
+<link rel="stylesheet" href="studio.css" />
+</head>
+<body class="estado-idle">
+  <div class="studio-shell">
+    <!-- SIDEBAR ESTILO WORKSPACE SLIM GLASS -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sb-top">
+        <div class="sb-brand">
+          <span class="brand-orb" aria-hidden="true"></span>
+          <div class="brand-copy">
+            <span class="brand-name">J.A.R.V.I.S.</span>
+            <span id="sbNetStatus" class="brand-sub">Online • Pronto</span>
+          </div>
+        </div>
+        <div class="sb-top-actions">
+          <button class="sb-icon-btn" onclick="window.abrirCmdPalette()" title="Buscar comandos (Ctrl+K)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="11" cy="11" r="7.5"></circle>
+              <line x1="20" y1="20" x2="16.4" y2="16.4"></line>
+            </svg>
+          </button>
+          <button id="btnToggleSb" class="sb-icon-btn" onclick="window.alternarSidebar()" title="Recolher barra lateral">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <line x1="9" y1="3" x2="9" y2="21"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- AÇÕES PRINCIPAIS (ESTRUTURA LIMPA ESTILO CHATGPT WORK) -->
+      <nav class="sb-nav sb-nav-top" aria-label="Menu principal">
+        <button class="sb-nav-btn sb-nav-new" onclick="window.criarNovoChat()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 20h9"></path>
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+          </svg>
+          <span>Novo chat</span>
+        </button>
+        <button id="navChamada" class="sb-nav-btn" onclick="window.alternarChamadaStudio()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"></circle>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+          <span>Chamada ao Vivo</span>
+          <span id="sbCallBadge" class="nav-pill" hidden>ON</span>
+        </button>
+        <button id="navChats" class="sb-nav-btn ativo" onclick="window.irParaSecao('chats')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span>Conversas</span>
+        </button>
+        <button id="navWorkspace" class="sb-nav-btn" onclick="window.irParaSecao('workspace')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+          </svg>
+          <span>Workspace</span>
+        </button>
+        <button id="navConexoes" class="sb-nav-btn" onclick="window.irParaSecao('conexoes')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M8 12h8"></path>
+            <path d="M12 8v8"></path>
+          </svg>
+          <span>Plugins &amp; Remoto</span>
+          <span id="remotoDot" class="nav-pill">OFF</span>
+        </button>
+        <button id="navConfig" class="sb-nav-btn" onclick="window.irParaSecao('config')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>Configurações</span>
+        </button>
+      </nav>
+
+      <div class="sb-search-wrap">
+        <svg class="sb-search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input id="chatSearch" type="text" placeholder="Filtrar recentes…" autocomplete="off" />
+      </div>
+
+      <div id="chatListWrap" class="sb-chat-list" role="navigation" aria-label="Conversas"></div>
+
+      <!-- RODAPÉ PERFIL COM POPOVER FLUTUANTE -->
+      <div class="sb-profile-wrap">
+        <div id="profilePopover" class="profile-popover" hidden>
+          <div class="pp-header">
+            <span class="pp-avatar">G</span>
+            <div>
+              <strong>Gabriel</strong>
+              <span id="ppStatusLine">J.A.R.V.I.S. • Online</span>
+            </div>
+          </div>
+          <div class="pp-sep"></div>
+          <button class="pp-item" onclick="window.fecharPopovers(); window.flutuarNoTopo()">
+            <span>Flutuar no Topo</span>
+            <kbd class="kbd-chip">Alt+Espaço</kbd>
+          </button>
+          <button class="pp-item" onclick="window.fecharPopovers(); window.irParaSecao('config', 'biometria')">
+            <span>Biometria &amp; Voz</span>
+          </button>
+          <button class="pp-item" onclick="window.fecharPopovers(); window.irParaSecao('conexoes', 'remoto')">
+            <span>Acesso Remoto &amp; MCP</span>
+          </button>
+          <button class="pp-item" onclick="window.fecharPopovers(); window.irParaSecao('config', 'sistema')">
+            <span>Configurações</span>
+            <kbd class="kbd-chip">Ctrl+,</kbd>
+          </button>
+          <div class="pp-sep"></div>
+          <button class="pp-item" onclick="window.fecharPopovers(); window.abrirCmdPalette()">
+            <span>Menu Rápido</span>
+            <kbd class="kbd-chip">Ctrl+K</kbd>
+          </button>
+        </div>
+
+        <button id="btnProfileFooter" class="sb-profile-btn" onclick="window.alternarProfilePopover(event)">
+          <span class="pp-avatar">G</span>
+          <div class="sb-profile-info">
+            <span class="sb-profile-name">Gabriel</span>
+            <span id="sbStats" class="sb-stat">CPU --% • RAM --%</span>
+          </div>
+          <span id="sbSyncBadge" class="sb-sync" hidden>Sync</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- PALCO PRINCIPAL -->
+    <main class="main-stage">
+      <header class="stage-header">
+        <div class="stage-head-left">
+          <button id="btnExpandSb" class="sb-icon-btn" onclick="window.alternarSidebar()" title="Mostrar barra lateral" hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="3" y1="6" x2="21" y2="6"></line>
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+              <line x1="3" y1="18" x2="21" y2="18"></line>
+            </svg>
+          </button>
+          <h1 id="stageTitle" class="stage-title" title="Clique para renomear conversa">Novo chat</h1>
+          <span id="stageOfflineBadge" class="aviso-chip" hidden>Offline</span>
+          <span id="stageAviso" class="aviso-chip" hidden></span>
+        </div>
+        <div class="stage-head-right">
+          <button id="btnStudioCall" class="head-btn head-btn-ligar" onclick="window.alternarChamadaStudio()" title="Ligar para o J.A.R.V.I.S. (chamada com som e voz)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/>
+            </svg>
+            <span id="studioCallLabel">Ligar</span>
+          </button>
+          <button id="btnToggleDrawer" class="head-btn head-btn-cmd" onclick="window.alternarRightDrawer()" title="Mostrar / ocultar painel de Resultados &amp; Atividade">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+              <line x1="15" y1="3" x2="15" y2="21"></line>
+            </svg>
+            <span>Painel</span>
+          </button>
+          <button id="btnCmdPalette" class="head-btn head-btn-cmd" onclick="window.abrirCmdPalette()" title="Menu rápido de ações (Ctrl+K)">
+            <span>Menu</span>
+            <kbd class="kbd-chip">Ctrl+K</kbd>
+          </button>
+          <button class="head-btn head-btn-call" onclick="window.flutuarNoTopo()" title="Minimizar chat e deixar o J.A.R.V.I.S. flutuando lá em cima">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="18 15 12 9 6 15"></polyline>
+            </svg>
+            <span>Flutuar</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- POPOVER FLUTUANTE DE CHAMADA SLIM GLASS (ESTILO DOT) -->
+      <div id="callPopover" class="call-popover" hidden>
+        <div class="call-pop-top">
+          <canvas id="callOrb" class="call-orb-canvas" width="72" height="72"></canvas>
+          <div class="call-pop-meta">
+            <div class="call-pop-title">
+              <strong>J.A.R.V.I.S.</strong>
+              <span id="callPopTimer" class="call-pop-timer">Ligando…</span>
+            </div>
+            <div id="callPopSub" class="call-pop-sub">Conectando chamada de voz…</div>
+          </div>
+        </div>
+        <div class="call-pop-actions">
+          <button id="btnCallPopMute" class="call-pop-btn mute" onclick="window.toggleMicStudio()" title="Silenciar ou ativar microfone">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+            </svg>
+            <span id="callPopMuteLabel">Silenciar</span>
+          </button>
+          <button id="btnCallPopHang" class="call-pop-btn hang" onclick="window.alternarChamadaStudio()" title="Encerrar chamada">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07"></path>
+              <path d="M14.5 2.5a19.79 19.79 0 0 0-10.39 1.61A2 2 0 0 0 2 6.08v3a2 2 0 0 0 1.72 2c.96.127 1.903.361 2.81.7a2 2 0 0 0 2.11-.45L9.91 10.06"></path>
+              <line x1="1" y1="1" x2="23" y2="23"></line>
+            </svg>
+            <span>Encerrar</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- SEÇÃO 1: CONVERSAS -->
+      <section id="secChats" class="stage-section sec-chats">
+        <div id="messagesScroll" class="messages-scroll">
+          <div id="messagesInner" class="messages-inner">
+            <div id="emptyWelcome" class="empty-welcome">
+              <canvas id="studioOrb" class="studio-orb-canvas" width="160" height="160"></canvas>
+              <h2>Como posso ajudar, senhor?</h2>
+              <p>Converse por texto ou voz, controle o PC ou minimize esta janela para deixar o J.A.R.V.I.S. flutuando no topo.</p>
+              <div class="starter-grid starter-grid-clean">
+                <button class="starter-card" onclick="window.enviarSugestao('Veja o que está na minha tela agora')">
+                  <strong>Ver minha tela</strong>
+                  <span>Analisa a janela aberta agora</span>
+                </button>
+                <button class="starter-card" onclick="window.enviarSugestao('Faça um diagnóstico completo do sistema')">
+                  <strong>Status do PC</strong>
+                  <span>CPU, RAM, processos e disco</span>
+                </button>
+                <button class="starter-card" onclick="window.irParaSecao('config', 'biometria')">
+                  <strong>Calibrar Voz &amp; Rosto</strong>
+                  <span>Ajustar biometria sem eco</span>
+                </button>
+                <button class="starter-card" onclick="window.irParaSecao('conexoes', 'remoto')">
+                  <strong>Acesso Remoto &amp; MCP</strong>
+                  <span>Celular, Tailscale e plugins</span>
+                </button>
+              </div>
+            </div>
+            <div id="chatMessages" class="chat-messages"></div>
+            <div id="thinkingRow" class="thinking-row" hidden>
+              <div class="thinking-head">
+                <span class="uiv-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                <span id="thinkingText">Analisando seu pedido…</span>
+              </div>
+              <div id="activityStepsList" class="activity-steps-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer-dock">
+          <div class="composer-box">
+            <div id="imgPreviewBar" class="img-preview-bar" hidden>
+              <img id="imgPreviewThumb" class="img-preview-thumb" alt="Imagem anexada" />
+              <span id="imgPreviewName" class="img-preview-name">Imagem pronta para análise</span>
+              <button type="button" class="img-preview-remove" onclick="window.removerImagemAnexada()" title="Remover imagem">×</button>
+            </div>
+            <input id="imgFileInput" type="file" accept="image/*" hidden />
+            <textarea id="composerInput" rows="1" placeholder="Trabalhe com o J.A.R.V.I.S. ou cole uma imagem (Ctrl+V)…"></textarea>
+            <div class="composer-bar">
+              <div class="composer-tools">
+                <div class="plus-menu-wrap">
+                  <button id="btnComposerPlus" type="button" class="tool-plus-btn" onclick="window.alternarComposerPlus(event)" title="Anexar imagem, print, Skydive ou permissões">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                      <line x1="12" y1="5" x2="12" y2="19"></line>
+                      <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                  </button>
+                  <div id="composerPlusMenu" class="plus-popover" hidden>
+                    <button type="button" class="pp-item" onclick="window.fecharPopovers(); window.escolherImagemChat()">
+                      <span>Enviar imagem…</span>
+                    </button>
+                    <button type="button" class="pp-item" onclick="window.fecharPopovers(); window.escolherMidiaChat()">
+                      <span>Analisar áudio / vídeo…</span>
+                    </button>
+                    <button type="button" class="pp-item" onclick="window.fecharPopovers(); window.anexarPrintTelaChat()">
+                      <span>Capturar print da tela</span>
+                    </button>
+                    <button id="btnStudioSkydive" type="button" class="pp-item" onclick="window.fecharPopovers(); window.alternarSkydiveStudio()">
+                      <span id="studioSkydiveLabel">Skydive Ao Vivo</span>
+                    </button>
+                    <button id="btnStudioDitado" type="button" class="pp-item" onclick="window.fecharPopovers(); window.alternarDitadoStudio()">
+                      <span id="studioDitadoLabel">Modo Ditado</span>
+                    </button>
+                    <div class="pp-sep"></div>
+                    <div class="pp-perm-row">
+                      <span>Permissão</span>
+                      <select id="selModoAprovacao" class="perm-select" onchange="window.mudarModoAprovacaoUI(this.value)" title="Permissão de execução do J.A.R.V.I.S.">
+                        <option value="perguntar">Aprovar por ação</option>
+                        <option value="chat">Aprovar neste chat</option>
+                        <option value="tudo">Acesso total</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <span id="composerModeTag" class="composer-mode-tag" hidden></span>
+              </div>
+              <div class="composer-send-group">
+                <button id="btnStudioMic" type="button" class="tool-mic-icon" onclick="window.toggleMicStudio()" title="Ligar / desligar microfone">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="23"></line>
+                  </svg>
+                  <span id="studioMicLabel" class="sr-only">Mic</span>
+                </button>
+                <button id="btnStudioStop" class="send-btn stop-btn" onclick="window.pararFalaStudio()" title="Parar fala" hidden>Parar</button>
+                <button id="btnSend" class="send-btn" onclick="window.enviarDoComposer()" title="Enviar (Enter)">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="19" x2="12" y2="5"></line>
+                    <polyline points="5 12 12 5 19 12"></polyline>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SEÇÃO 2: CONEXÕES & REMOTO (ABAS INTERNAS LIMPAS: REMOTO | MCP | PLUGINS) -->
+      <section id="secConexoes" class="stage-section sec-panel" hidden>
+        <div class="panel-container">
+          <div class="panel-head">
+            <div>
+              <h2>Conexões, Acesso Remoto &amp; Plugins</h2>
+              <p>Controle o PC pelo celular, conecte servidores MCP e instale plugins sob demanda (0 MB quando desligados).</p>
+            </div>
+          </div>
+
+          <div class="subtab-bar">
+            <button id="subConRemoto" class="subtab-btn ativo" onclick="window.definirSubAbaConexoes('remoto')">Acesso Remoto</button>
+            <button id="subConMcp" class="subtab-btn" onclick="window.definirSubAbaConexoes('mcp')">Servidores MCP</button>
+            <button id="subConPlugins" class="subtab-btn" onclick="window.definirSubAbaConexoes('plugins')">Plugins &amp; Skills</button>
+          </div>
+
+          <!-- SUB-ABA REMOTO -->
+          <div id="paneConRemoto" class="subtab-pane">
+            <div class="panel-card">
+              <div class="cat-head">
+                <div>
+                  <div class="card-label">Ponte de Acesso Remoto (Celular / Tailscale)</div>
+                  <div id="stRemotoDesc" class="card-value" style="margin-top:4px;">Desligado • 0 MB RAM em repouso</div>
+                </div>
+                <button id="stBtnRemoto" class="btn-primary" onclick="window.alternarRemotoStudio()">Ligar Remoto</button>
+              </div>
+              <div id="remotoFeedback" class="feedback-line"></div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-label">Endereços do Painel Web Remoto</div>
+              <div class="addr-table">
+                <div class="addr-row">
+                  <span class="tag-pill">Tailscale</span>
+                  <code id="stUrlTailscale">—</code>
+                  <button class="btn-ghost" onclick="window.copiarElStudio('stUrlTailscale')">Copiar</button>
+                </div>
+                <div class="addr-row">
+                  <span class="tag-pill">Wi-Fi LAN</span>
+                  <code id="stUrlLan">—</code>
+                  <button class="btn-ghost" onclick="window.copiarElStudio('stUrlLan')">Copiar</button>
+                </div>
+                <div class="addr-row">
+                  <span class="tag-pill">Localhost</span>
+                  <code id="stUrlLocal">http://127.0.0.1:8765/painel</code>
+                  <button class="btn-ghost" onclick="window.copiarElStudio('stUrlLocal')">Copiar</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="card-label">Token Bearer (JARVIS_REMOTE_TOKEN) &amp; QR Code Celular</div>
+              <div id="stRemotoToken" class="card-value">Não configurado</div>
+              <div class="card-actions">
+                <button class="btn-ghost" onclick="window.copiarTokenStudio()">Copiar Token</button>
+                <button class="btn-ghost" onclick="window.rotacionarTokenStudio()">Gerar Novo Token</button>
+                <button class="btn-ghost" onclick="window.gerarQrRemotoStudio()">Mostrar QR Code</button>
+              </div>
+              <div id="stQrWrap" style="margin-top:12px;" hidden>
+                <img id="stQrImg" alt="QR Code Acesso Remoto" style="width:152px;height:152px;border-radius:12px;background:#fff;padding:6px;" />
+                <div id="stQrUrl" class="card-desc" style="margin-top:6px;"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB-ABA MCP -->
+          <div id="paneConMcp" class="subtab-pane" hidden>
+            <div id="mcpFeedback" class="feedback-line"></div>
+            <div class="panel-card">
+              <div class="cat-head">
+                <div class="card-label">Conectar Servidor MCP</div>
+                <span id="stMcpSdk" class="pill-chip">SDK lazy</span>
+              </div>
+              <div class="inline-form">
+                <input id="stMcpNome" class="field-input" placeholder="Nome (ex: github-mcp)" />
+                <select id="stMcpTransp" class="field-select">
+                  <option value="http">HTTP / SSE</option>
+                  <option value="stdio">stdio</option>
+                </select>
+                <input id="stMcpAlvo" class="field-input field-wide" placeholder="https://... ou npx -y @pkg" />
+                <button class="btn-primary" onclick="window.adicionarMcpStudio()">Conectar</button>
+              </div>
+            </div>
+            <div class="panel-card">
+              <div class="card-label">Presets MCP (1 Clique)</div>
+              <div id="stMcpPresets" class="catalog-grid"></div>
+            </div>
+            <div class="panel-card">
+              <div class="card-label">Servidores Conectados</div>
+              <div id="stMcpLista" class="item-list"></div>
+            </div>
+          </div>
+
+          <!-- SUB-ABA PLUGINS -->
+          <div id="paneConPlugins" class="subtab-pane" hidden>
+            <div class="panel-card">
+              <div class="card-label">Baixar Plugin / Skill por URL (GitHub SKILL.md)</div>
+              <div class="inline-form">
+                <input id="stPluginUrl" class="field-input field-wide" placeholder="https://github.com/usuario/repo/blob/main/SKILL.md" />
+                <input id="stPluginNome" class="field-input" placeholder="Nome (opcional)" />
+                <button class="btn-primary" onclick="window.baixarPluginStudio()">Baixar</button>
+              </div>
+            </div>
+            <div class="panel-card">
+              <div class="card-label">Catálogo de Plugins</div>
+              <div id="stPluginsGrid" class="catalog-grid"></div>
+            </div>
+            <div class="panel-card">
+              <div class="card-label">Skills Instaladas</div>
+              <div id="stSkillsList" class="item-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SEÇÃO 2B: WORKSPACE (KANBAN, ROTINAS, FINANÇAS & NOTAS KEEP) -->
+      <section id="secWorkspace" class="stage-section sec-panel" hidden>
+        <div class="panel-container">
+          <div class="panel-head">
+            <div>
+              <h2>Workspace J.A.R.V.I.S.</h2>
+              <p>Tarefas Kanban, rotinas automáticas em 1 clique, finanças pessoais e notas Keep (100% offline no SQLite).</p>
+            </div>
+          </div>
+          <div id="wsFeedback" class="feedback-line"></div>
+
+          <div class="card-grid">
+            <div class="panel-card">
+              <div class="card-label">Rotinas Rápidas (1 Clique)</div>
+              <div class="card-actions" style="flex-wrap:wrap;">
+                <button class="btn-primary" onclick="window.rodarRotinaStudio('bom_dia')">Bom Dia</button>
+                <button class="btn-ghost" onclick="window.rodarRotinaStudio('modo_foco')">Modo Foco</button>
+                <button class="btn-ghost" onclick="window.rodarRotinaStudio('backup_total')">Backup Total</button>
+                <button class="btn-ghost" onclick="window.enviarSugestao('escanear rede wifi')">Escanear Wi-Fi</button>
+              </div>
+            </div>
+            <div class="panel-card">
+              <div class="card-label">Resumo Financeiro do Mês</div>
+              <div id="wsFinResumo" class="card-value" style="margin-top:4px;">Carregando…</div>
+              <div class="inline-form" style="margin-top:10px;">
+                <select id="wsFinTipo" class="field-select">
+                  <option value="despesa">Despesa</option>
+                  <option value="receita">Receita</option>
+                </select>
+                <input id="wsFinVal" type="number" step="0.01" class="field-input" placeholder="Valor R$" style="max-width:110px;" />
+                <input id="wsFinCat" class="field-input field-wide" placeholder="Categoria / descrição…" />
+                <button class="btn-primary" onclick="window.salvarFinancaStudio()">Lançar</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card" style="margin-top:14px;">
+            <div class="card-label">Kanban de Tarefas (com Execução Autônoma)</div>
+            <div class="inline-form" style="margin-bottom:10px;">
+              <input id="wsTaskTit" class="field-input field-wide" placeholder="Nova tarefa (ex.: Criar resumo ABNT de redes neurais)…" />
+              <select id="wsTaskPrio" class="field-select">
+                <option value="alta">Alta</option>
+                <option value="media" selected>Média</option>
+                <option value="baixa">Baixa</option>
+              </select>
+              <button class="btn-primary" onclick="window.criarTarefaStudio()">Adicionar</button>
+            </div>
+            <div id="wsTaskList" class="item-list"></div>
+          </div>
+
+          <div class="panel-card" style="margin-top:14px;">
+            <div class="card-label">Notas Rápidas (Keep)</div>
+            <div class="inline-form" style="margin-bottom:10px;">
+              <input id="wsKeepTit" class="field-input" placeholder="Título" />
+              <input id="wsKeepTxt" class="field-input field-wide" placeholder="Conteúdo da nota…" />
+              <button class="btn-primary" onclick="window.salvarKeepStudio()">Salvar Nota</button>
+            </div>
+            <div id="wsKeepList" class="item-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SEÇÃO 3: CONFIGURAÇÕES & CALIBRAÇÃO DE VOZ/ROSTO (TUDO CENTRALIZADO AQUI) -->
+      <section id="secConfig" class="stage-section sec-panel" hidden>
+        <div class="panel-container">
+          <div class="panel-head">
+            <div>
+              <h2>Configurações, Voz &amp; Biometria</h2>
+              <p>Todas as preferências do J.A.R.V.I.S. e a calibração de voz e rosto centralizadas em um único lugar.</p>
+            </div>
+          </div>
+
+          <div class="subtab-bar">
+            <button id="subCfgGeral" class="subtab-btn ativo" onclick="window.definirSubAbaConfig('geral')">Geral &amp; Voz</button>
+            <button id="subCfgBio" class="subtab-btn" onclick="window.definirSubAbaConfig('biometria')">Calibração de Voz &amp; Rosto</button>
+          </div>
+
+          <!-- SUB-ABA GERAL & VOZ -->
+          <div id="paneCfgGeral" class="subtab-pane">
+            <div id="cfgFeedback" class="feedback-line"></div>
+            <div class="card-grid">
+              <div class="panel-card">
+                <div class="card-label">Voz &amp; Animação</div>
+                <div class="cfg-field">
+                  <label for="stSelVoz">Motor de Voz</label>
+                  <select id="stSelVoz" class="field-select"></select>
+                </div>
+                <div class="cfg-field">
+                  <label for="stSelMov">Animação da Orbe</label>
+                  <select id="stSelMov" class="field-select">
+                    <option value="vivo">Fluida</option>
+                    <option value="suave">Suave</option>
+                    <option value="parado">Estática</option>
+                  </select>
+                </div>
+                <div class="cfg-field">
+                  <label for="stTtsPitch">Timbre / Grave (Hz): <strong id="stTtsPitchVal">-5Hz</strong></label>
+                  <input id="stTtsPitch" type="range" min="-12" max="6" step="1" value="-5" oninput="document.getElementById('stTtsPitchVal').textContent=(this.value>=0?'+':'')+this.value+'Hz'" />
+                </div>
+                <div class="cfg-field">
+                  <label for="stTtsRate">Velocidade (%): <strong id="stTtsRateVal">+2%</strong></label>
+                  <input id="stTtsRate" type="range" min="-10" max="15" step="1" value="2" oninput="document.getElementById('stTtsRateVal').textContent=(this.value>=0?'+':'')+this.value+'%'" />
+                </div>
+                <div class="card-actions">
+                  <button class="btn-ghost" onclick="window.aplicarCalibracaoVozStudio(true)">Aplicar &amp; Ouvir Prévia</button>
+                  <button class="btn-ghost" onclick="window.copiarPromptVoiceDesign()">Copiar Prompt Voice Design</button>
+                </div>
+                <div class="inline-form" style="margin-top:10px;">
+                  <input id="stVsUrl" class="field-input field-wide" placeholder="VoiceStudio URL (ex: http://127.0.0.1:8000)" />
+                  <input id="stVsVoice" class="field-input" placeholder="Voz (ex: jarvis)" style="max-width:130px;" />
+                  <button class="btn-primary" onclick="window.aplicarCalibracaoVozStudio(false)">Conectar VoiceStudio</button>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-label">Comportamento &amp; Privacidade</div>
+                <label class="cfg-check"><input id="stChkWake" type="checkbox" /> <span>Responder apenas ao dizer "Jarvis"</span></label>
+                <label class="cfg-check"><input id="stChkLocalStt" type="checkbox" /> <span>Transcrição 100% offline</span></label>
+                <label class="cfg-check"><input id="stChkVoiceAuth" type="checkbox" /> <span>Exigir minha voz (com fallback facial automático)</span></label>
+                <label class="cfg-check"><input id="stChkFaceAuth" type="checkbox" /> <span>Pedir reconhecimento facial em mensagens e novas conversas</span></label>
+                <label class="cfg-check"><input id="stChkAuto" type="checkbox" /> <span>Acesso total (aprovar ações automaticamente)</span></label>
+                <label class="cfg-check"><input id="stChkAdmin" type="checkbox" /> <span>Iniciar como Administrador (acesso completo ao Windows via UAC)</span></label>
+                <label class="cfg-check"><input id="stChkDrive" type="checkbox" /> <span>Sincronizar com Google Drive</span></label>
+              </div>
+            </div>
+
+            <div class="card-grid">
+              <div class="panel-card">
+                <div class="card-label">Sistema &amp; Privilégios</div>
+                <div id="stAdminInfo" class="card-desc">Nível atual: verificando…</div>
+                <div class="card-desc" style="margin-top:4px;">Motor local: <strong id="stWorkerInfo">—</strong></div>
+                <div class="card-actions">
+                  <button id="btnReiniciarAdmin" class="btn-ghost" onclick="window.reiniciarAdminStudio()">Reiniciar como Administrador</button>
+                </div>
+              </div>
+              <div class="panel-card">
+                <div class="card-label">Memória &amp; Nuvem</div>
+                <div class="card-actions">
+                  <button class="btn-ghost" onclick="window.compactarSessaoUI()">Compactar Memória</button>
+                  <button class="btn-ghost" onclick="window.sincronizarDriveStudio()">Sincronizar Drive Agora</button>
+                  <button class="btn-primary" onclick="window.salvarConfigStudio()">Salvar Configurações</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel-card" style="margin-top:14px;">
+              <div class="cat-head">
+                <div class="card-label">Redundância Cognitiva (Chaves Gratuitas &amp; Modo Offline)</div>
+                <span id="stPoolBadge" class="tag-pill">Verificando pool…</span>
+              </div>
+              <p id="stPoolDesc" class="card-desc">Adicione chaves gratuitas para o J.A.R.V.I.S. rotacionar automaticamente sem nunca ficar sem resposta (e usar Llama local quando estiver offline). Salvo apenas no seu <code>.env</code>.</p>
+              <div class="inline-form">
+                <select id="stPoolProv" class="field-select">
+                  <option value="GitHubModels">GitHub Models (Grok-3 &amp; GPT-4.1 Grátis)</option>
+                  <option value="Groq">Groq (Ultra-rápido)</option>
+                  <option value="NVIDIA">NVIDIA NIM (Visão 120B &amp; Raciocínio)</option>
+                  <option value="Cerebras">Cerebras (Grátis ultra-rápido)</option>
+                  <option value="SambaNova">SambaNova (Llama 70B Grátis)</option>
+                  <option value="Gemini">Google Gemini (Grátis)</option>
+                  <option value="OpenRouter">OpenRouter (:free)</option>
+                  <option value="Mistral">Mistral (Grátis)</option>
+                  <option value="Grok">xAI Grok</option>
+                  <option value="OpenAI">OpenAI</option>
+                </select>
+                <input id="stPoolKey" type="password" class="field-input field-wide" placeholder="Cole sua chave/token aqui (nunca aparece em logs)…" />
+                <button class="btn-primary" onclick="window.salvarChavePoolStudio()">Adicionar ao Pool</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- SUB-ABA CALIBRAÇÃO DE VOZ & ROSTO -->
+          <div id="paneCfgBio" class="subtab-pane" hidden>
+            <div class="panel-card bio-highlight">
+              <div class="cat-head">
+                <div class="card-label">Calibração &amp; Teste de Voz (CAM++ Neural 512-D)</div>
+                <span id="stVoiceSavedBadge" class="tag-pill">Verificando perfil…</span>
+              </div>
+              <p id="stVoiceStatus" class="bio-status">Seu perfil de voz fica salvo permanentemente e se adapta conforme você fala. Durante a calibração, o áudio de fundo fica silenciado e o resultado aparece aqui e no chat.</p>
+              <div class="meter-track">
+                <div id="stVoiceMeter" class="meter-fill"></div>
+              </div>
+              <div class="card-actions">
+                <button class="btn-primary" onclick="window.rodarBiometriaVozStudio('cadastrar')">Calibrar Voz (4 Etapas)</button>
+                <button class="btn-ghost" onclick="window.rodarBiometriaVozStudio('testar')">Testar Voz Agora</button>
+                <button class="btn-ghost" onclick="window.rodarBiometriaVozStudio('confirmar')">Confirmar &amp; Adaptar Voz</button>
+              </div>
+            </div>
+
+            <div class="card-grid">
+              <div class="panel-card">
+                <div class="cat-head">
+                  <div class="card-label">Reconhecimento Facial (YuNet + SFace)</div>
+                  <span id="stFaceSavedBadge" class="tag-pill">Verificando…</span>
+                </div>
+                <p class="card-desc">Salvo permanentemente com aprendizado adaptativo e detecção de diferença (iluminação, óculos ou ângulo).</p>
+                <div class="card-actions">
+                  <button class="btn-primary" onclick="window.rodarBiometriaFacialStudio('cadastrar_rosto')">Cadastrar / Atualizar Rosto</button>
+                  <button class="btn-ghost" onclick="window.rodarBiometriaFacialStudio('protocolo_seguranca')">Verificar Rosto Agora</button>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-label">Cofre Biométrico Criptografado</div>
+                <p class="card-desc">Proteja os dados faciais com senha mestra (PBKDF2). Se já definiu senha, digite-a abaixo antes de recadastrar.</p>
+                <div class="inline-form">
+                  <input id="stVaultPass" type="password" class="field-input field-wide" placeholder="Senha do cofre (mín. 4 caracteres)" />
+                  <button class="btn-primary" onclick="window.salvarCofreStudio()">Proteger Cofre</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- PAINEL DIREITO RETRÁTIL SLIM GLASS (RESULTADOS, TAREFAS & FONTES) -->
+    <aside id="rightDrawer" class="right-drawer" hidden>
+      <div class="rd-card">
+        <div class="rd-head">
+          <span>Atividade &amp; Tarefas</span>
+          <button class="sb-icon-btn" onclick="window.alternarRightDrawer(false)" title="Fechar painel">×</button>
+        </div>
+        <div id="drawerStepsList" class="rd-list">
+          <div class="rd-empty">Ações recentes aparecerão aqui em tempo real.</div>
+        </div>
+        <div id="drawerBgList" class="rd-list"></div>
+      </div>
+
+      <div class="rd-card">
+        <div class="rd-head">
+          <span>Fontes &amp; Ações Rápidas</span>
+        </div>
+        <div class="rd-actions">
+          <button class="rd-row-btn" onclick="window.anexarPrintTelaChat()">
+            <span>Capturar tela atual</span>
+            <span class="rd-tag">Visão</span>
+          </button>
+          <button class="rd-row-btn" onclick="window.alternarSkydiveStudio()">
+            <span>Skydive Ao Vivo</span>
+            <span class="rd-tag">2× Esc</span>
+          </button>
+          <button class="rd-row-btn" onclick="window.enviarSugestao('Valide o projeto de código meu-jarvis agora')">
+            <span>Validar projeto</span>
+            <span class="rd-tag">Código</span>
+          </button>
+          <button class="rd-row-btn" onclick="window.enviarSugestao('Escaneie os dispositivos na minha rede Wi-Fi')">
+            <span>Scanner Wi-Fi</span>
+            <span class="rd-tag">Rede</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- MODAL DE RENOMEAR CONVERSA -->
+  <div id="renameModal" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <h3>Renomear conversa</h3>
+      <input id="renameInput" class="field-input field-wide" placeholder="Novo título da conversa…" />
+      <div class="card-actions" style="justify-content:flex-end;">
+        <button class="btn-ghost" onclick="window.fecharRenameModal()">Cancelar</button>
+        <button class="btn-primary" onclick="window.confirmarRenameChat()">Salvar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PALETA RÁPIDA DE COMANDOS (Ctrl+K) -->
+  <div id="cmdPaletteModal" class="modal-backdrop" hidden onclick="if(event.target===this) window.fecharCmdPalette()">
+    <div class="modal-card cmd-card">
+      <div class="cmd-head">
+        <input id="cmdPaletteInput" class="cmd-input" type="text" autocomplete="off" placeholder="Digite um comando… (ex: ligar, skydive, print, wifi, código, voz)" />
+        <kbd class="kbd-chip">Esc</kbd>
+      </div>
+      <div id="cmdPaletteList" class="cmd-list"></div>
+    </div>
+  </div>
+
+  <script src="orb.js"></script>
+  <script src="studio.js"></script>
+</body>
+</html>

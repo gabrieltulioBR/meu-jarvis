@@ -319,7 +319,7 @@ def restaurar_cursor_windows():
         return False
 
 
-def renderizar_quadro_argb(w, h, t, cur_x=0, cur_y=0, rotulo="JARVIS"):
+def renderizar_quadro_argb(w, h, t, cur_x=0, cur_y=0, rotulo="JARVIS", anotacao=None):
     """Renderiza somente as ondas líquidas suaves e anti-aliased nas 4 bordas da tela (paleta Jarvis)."""
     escala = 4
     sw = max(64, w // escala)
@@ -359,11 +359,74 @@ def renderizar_quadro_argb(w, h, t, cur_x=0, cur_y=0, rotulo="JARVIS"):
         dg.line(pts_right, fill=cor, width=esp, joint="curve")
 
     glow_small = glow_small.filter(ImageFilter.GaussianBlur(radius=4.5))
-    return glow_small.resize((w, h), Image.Resampling.BILINEAR)
+    frame = glow_small.resize((w, h), Image.Resampling.BILINEAR)
+    if isinstance(anotacao, dict) and "x" in anotacao and "y" in anotacao:
+        ax = max(12, min(w - 12, int(anotacao["x"])))
+        ay = max(12, min(h - 12, int(anotacao["y"])))
+        txt = str(anotacao.get("rotulo") or "").strip()[:42]
+        df = ImageDraw.Draw(frame)
+        pulso = int(round(4.0 * math.sin(t * 6.0)))
+        r_ext = max(14, 24 + pulso)
+        r_int = 9
+        # Anel externo pulsante roxo/ciano + retícula click-through estilo Skydive
+        df.ellipse((ax - r_ext, ay - r_ext, ax + r_ext, ay + r_ext), outline=(*COR_ROXO, 210), width=3)
+        df.ellipse((ax - r_int, ay - r_int, ax + r_int, ay + r_int), outline=(*COR_CIANO, 245), width=2)
+        df.line((ax - r_ext - 6, ay, ax - r_int - 2, ay), fill=(*COR_CIANO, 235), width=2)
+        df.line((ax + r_int + 2, ay, ax + r_ext + 6, ay), fill=(*COR_CIANO, 235), width=2)
+        df.line((ax, ay - r_ext - 6, ax, ay - r_int - 2), fill=(*COR_CIANO, 235), width=2)
+        df.line((ax, ay + r_int + 2, ax, ay + r_ext + 6), fill=(*COR_CIANO, 235), width=2)
+        if txt:
+            lx = min(w - 220, ax + r_ext + 10)
+            ly = max(12, ay - 14)
+            bw = min(210, max(64, len(txt) * 7 + 18))
+            df.rounded_rectangle((lx, ly, lx + bw, ly + 24), radius=8, fill=(10, 15, 28, 220), outline=(*COR_CIANO, 225), width=1)
+            df.text((lx + 9, ly + 6), txt, fill=(235, 248, 255, 255))
+    return frame
+
+
+VK_ESCAPE = 0x1B
+_ABORTO_EVT = threading.Event()
+
+
+class DetectorDuploEsc:
+    """Detecta dois toques rápidos na tecla Esc (< janela_s) para interromper automação na hora (estilo Skydive)."""
+
+    def __init__(self, janela_s=0.85):
+        self.janela_s = float(janela_s)
+        self._ultimo_toque = 0.0
+        self._pressionado_antes = False
+
+    def registrar_toque(self, agora=None) -> bool:
+        t = time.monotonic() if agora is None else float(agora)
+        if self._ultimo_toque > 0.0 and (t - self._ultimo_toque) <= self.janela_s:
+            self._ultimo_toque = 0.0
+            return True
+        self._ultimo_toque = t
+        return False
+
+    def atualizar_estado_tecla(self, pressionado: bool, agora=None) -> bool:
+        disparou = False
+        if pressionado and not self._pressionado_antes:
+            disparou = self.registrar_toque(agora=agora)
+        self._pressionado_antes = bool(pressionado)
+        return disparou
+
+
+def aborto_solicitado() -> bool:
+    return _ABORTO_EVT.is_set()
+
+
+def limpar_aborto():
+    _ABORTO_EVT.clear()
+
+
+def disparar_aborto():
+    _ABORTO_EVT.set()
+    overlay.forcar_encerramento()
 
 
 class JarvisOverlay:
-    """Bordas líquidas 32-bit ARGB + troca do cursor real do Windows com restauração garantida."""
+    """Bordas líquidas 32-bit ARGB + anotação visual de alvo + kill-switch Duplo Esc + cursor real Win32."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -372,9 +435,61 @@ class JarvisOverlay:
         self._cursor_trocado = False
         self._rotulo = "JARVIS"
         self._alvo = None
+        self._anotacao = None
+        self._anotacao_expira = 0.0
+        self._on_abort = None
         self._thread = None
         self._parar_evt = threading.Event()
         self._pronto_evt = threading.Event()
+
+    def definir_callback_aborto(self, callback):
+        with self._lock:
+            self._on_abort = callback
+
+    def definir_anotacao(self, x, y, rotulo="", duracao_s=1.8):
+        with self._lock:
+            self._anotacao = {"x": int(x), "y": int(y), "rotulo": str(rotulo or "").strip()}
+            self._anotacao_expira = time.monotonic() + max(0.3, float(duracao_s))
+
+    def apontar(self, x, y, rotulo="", duracao_s=1.8):
+        """Mostra retícula pulsante click-through em (x, y) por duracao_s segundos sem bloquear o PC."""
+        self.definir_anotacao(x, y, rotulo=rotulo, duracao_s=duracao_s)
+        self.ativar(rotulo=rotulo or "JARVIS", alvo=(x, y))
+
+        def _ocultar():
+            time.sleep(max(0.3, float(duracao_s)))
+            self.desativar()
+
+        threading.Thread(target=_ocultar, name="JarvisPointTimer", daemon=True).start()
+
+    def forcar_encerramento(self):
+        """Interrompe imediatamente overlay, restaura cursor Win32 e notifica callback de aborto."""
+        cb = None
+        worker = None
+        precisa_restaurar = False
+        with self._lock:
+            self._refcount = 0
+            self._ativo = False
+            self._alvo = None
+            self._anotacao = None
+            self._parar_evt.set()
+            worker = self._thread
+            self._thread = None
+            cb = self._on_abort
+            if self._cursor_trocado:
+                self._cursor_trocado = False
+                precisa_restaurar = True
+        try:
+            if worker and worker.is_alive() and worker is not threading.current_thread():
+                worker.join(timeout=0.5)
+        finally:
+            if precisa_restaurar:
+                restaurar_cursor_windows()
+        if callable(cb):
+            try:
+                cb()
+            except Exception:
+                pass
 
     @property
     def ativo(self):
@@ -506,6 +621,7 @@ class JarvisOverlay:
 
             self._pronto_evt.set()
             inicio = time.monotonic()
+            esc_det = DetectorDuploEsc(janela_s=0.85)
 
             while not self._parar_evt.is_set():
                 while user32.PeekMessageW(ctypes.byref(msg), hwnd, 0, 0, PM_REMOVE):
@@ -515,8 +631,29 @@ class JarvisOverlay:
                     user32.TranslateMessage(ctypes.byref(msg))
                     user32.DispatchMessageW(ctypes.byref(msg))
 
-                t = time.monotonic() - inicio
-                img = renderizar_quadro_argb(w, h, t)
+                # Kill-switch instantâneo estilo Skydive: 2 toques em Esc abortam a automação na hora
+                try:
+                    esc_down = bool(user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+                    if esc_det.atualizar_estado_tecla(esc_down):
+                        _ABORTO_EVT.set()
+                        cb = None
+                        with self._lock:
+                            self._refcount = 0
+                            self._ativo = False
+                            self._anotacao = None
+                            cb = self._on_abort
+                        self._parar_evt.set()
+                        if callable(cb):
+                            threading.Thread(target=cb, daemon=True).start()
+                        break
+                except Exception:
+                    pass
+
+                agora_mono = time.monotonic()
+                t = agora_mono - inicio
+                with self._lock:
+                    anot_cur = self._anotacao if (self._anotacao and agora_mono <= self._anotacao_expira) else None
+                img = renderizar_quadro_argb(w, h, t, anotacao=anot_cur)
                 bgra = imagem_rgba_para_bgra_premult(img)
                 ctypes.memmove(bits_ptr.value, bgra, buf_size)
                 user32.UpdateLayeredWindow(
@@ -548,6 +685,13 @@ class JarvisOverlay:
                     user32.DestroyWindow(hwnd)
             except Exception:
                 pass
+            precisa_restaurar = False
+            with self._lock:
+                if self._cursor_trocado and self._refcount == 0:
+                    self._cursor_trocado = False
+                    precisa_restaurar = True
+            if precisa_restaurar:
+                restaurar_cursor_windows()
 
 
 overlay = JarvisOverlay()
@@ -556,7 +700,9 @@ atexit.register(lambda: restaurar_cursor_windows() if overlay._cursor_trocado el
 
 @contextmanager
 def controle_visual(rotulo="JARVIS", alvo=None):
-    """Exibe bordas líquidas ARGB + cursor real do J.A.R.V.I.S. e restaura tudo no finally."""
+    """Exibe bordas líquidas ARGB + cursor real do J.A.R.V.I.S. + kill-switch Duplo Esc e restaura tudo no finally."""
+    if overlay._refcount == 0:
+        limpar_aborto()
     overlay.ativar(rotulo=rotulo, alvo=alvo)
     try:
         yield overlay

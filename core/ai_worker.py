@@ -225,6 +225,24 @@ def sintetizar_kokoro_worker(texto, destino_wav, genero="M", timeout=15.0) -> bo
         return False
 
 
+def extrair_embedding_voz_worker(pcm_bytes, sr=16000, timeout=10.0):
+    """Extrai embedding neural de locutor (3D-Speaker CAM++ 512-D ONNX) via worker 3.12."""
+    modelo = ROOT / "vozes" / "speaker_campplus.onnx"
+    if not pcm_bytes or not worker_disponivel() or not modelo.is_file() or modelo.stat().st_size < 5_000_000:
+        return None
+    try:
+        res = worker_client.chamar(
+            "speaker_embed",
+            {"pcm_b64": base64.b64encode(pcm_bytes).decode("ascii"), "sr": int(sr)},
+            timeout=timeout,
+        )
+        if res.get("ok") and isinstance(res.get("embedding"), list) and len(res["embedding"]) >= 64:
+            return res
+    except Exception:
+        pass
+    return None
+
+
 def detectar_voz_vad_worker(pcm_bytes, sr=16000, threshold=0.5, reset=False, timeout=1.5):
     """Avalia probabilidade neural de voz humana (Silero VAD v6 ONNX) via worker 3.12."""
     if not pcm_bytes or not worker_disponivel():
@@ -289,6 +307,40 @@ def verificar_rosto_worker(ref_path, probe_path="", probe_paths=None, tolerancia
         )
     except Exception as exc:
         return {"autorizado": False, "motivo": f"Erro no worker facial: {exc}"}
+
+
+def scanner_facial_vivo_worker(
+    modo="verificar",
+    ref_path="",
+    output_path="",
+    duracao_s=4.5,
+    camera_index=0,
+    headless=False,
+    multi_angulo=True,
+    embeddings_ref_poses=None,
+    timeout=None,
+) -> dict:
+    """Abre pop-up estilo Apple Face ID / Roblox via worker 3.12 e fecha câmera ao concluir."""
+    if not worker_disponivel():
+        return {"ok": False, "autorizado": False, "motivo": "Worker Python 3.12 indisponível."}
+    to = float(timeout) if timeout is not None else (38.0 if str(modo) == "cadastrar" else 22.0)
+    try:
+        return worker_client.chamar(
+            "face_live_scan",
+            {
+                "modo": str(modo),
+                "ref_path": str(Path(ref_path).resolve()) if ref_path else "",
+                "output_path": str(Path(output_path).resolve()) if output_path else "",
+                "duracao_s": float(duracao_s),
+                "camera_index": int(camera_index),
+                "headless": bool(headless),
+                "multi_angulo": bool(multi_angulo),
+                "embeddings_ref_poses": embeddings_ref_poses if isinstance(embeddings_ref_poses, dict) else {},
+            },
+            timeout=to,
+        )
+    except Exception as exc:
+        return {"ok": False, "autorizado": False, "motivo": f"Erro no scanner facial ao vivo: {exc}"}
 
 
 def worker_status_resumo() -> str:

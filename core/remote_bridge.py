@@ -6,6 +6,8 @@ import io
 import json
 import os
 from pathlib import Path
+import secrets
+import socket
 import threading
 import urllib.parse
 
@@ -20,6 +22,66 @@ from core.tools.vision_uia import (
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFS_PATH = ROOT / "preferencias.json"
+ENV_PATH = ROOT / ".env"
+
+
+def descobrir_enderecos_remotos(porta=8765) -> dict:
+    """Detecta IPs LAN e Tailscale (100.64.0.0/10) locais instantaneamente sem tráfego externo."""
+    p = int(porta or 8765)
+    lan_ip = ""
+    ts_ip = ""
+    try:
+        for _iface, addrs in psutil.net_if_addrs().items():
+            for a in addrs:
+                if a.family != socket.AF_INET:
+                    continue
+                ip = str(a.address or "").strip()
+                if not ip or ip.startswith(("127.", "169.254.")):
+                    continue
+                octetos = ip.split(".")
+                if len(octetos) == 4 and octetos[0] == "100" and 64 <= int(octetos[1]) <= 127:
+                    if not ts_ip:
+                        ts_ip = ip
+                elif not lan_ip:
+                    lan_ip = ip
+    except Exception:
+        pass
+    return {
+        "porta": p,
+        "local": f"http://127.0.0.1:{p}/painel",
+        "lan": f"http://{lan_ip}:{p}/painel" if lan_ip else "",
+        "tailscale": f"http://{ts_ip}:{p}/painel" if ts_ip else "",
+    }
+
+
+def garantir_ou_rotacionar_token_remoto(rotacionar=False, env_path=None) -> dict:
+    """Garante ou rotaciona JARVIS_REMOTE_TOKEN no .env sem expor em logs."""
+    arq_env = Path(env_path) if env_path else ENV_PATH
+    atual = os.getenv("JARVIS_REMOTE_TOKEN", "").strip()
+    if atual and not rotacionar:
+        return {"ok": True, "configurado": True, "mascara": atual[:4] + "••••" + atual[-4:], "token": atual}
+    novo = "jrv_" + secrets.token_urlsafe(20)
+    os.environ["JARVIS_REMOTE_TOKEN"] = novo
+    try:
+        linhas = arq_env.read_text("utf-8", errors="ignore").splitlines() if arq_env.is_file() else []
+        achou = False
+        for idx, l in enumerate(linhas):
+            if l.strip().startswith("JARVIS_REMOTE_TOKEN="):
+                linhas[idx] = f"JARVIS_REMOTE_TOKEN={novo}"
+                achou = True
+                break
+        if not achou:
+            linhas.append(f"JARVIS_REMOTE_TOKEN={novo}")
+        arq_env.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+    except OSError:
+        return {"ok": False, "configurado": False, "mensagem": "Não foi possível gravar token no .env."}
+    return {
+        "ok": True,
+        "configurado": True,
+        "mascara": novo[:4] + "••••" + novo[-4:],
+        "token": novo,
+        "mensagem": "Novo token Bearer gerado e salvo no .env.",
+    }
 
 PAINEL_HTML = """<!DOCTYPE html>
 <html lang="pt-BR">
@@ -68,6 +130,13 @@ PAINEL_HTML = """<!DOCTYPE html>
   <div class="card row">
     <input id="cmd" placeholder="Comando para o J.A.R.V.I.S. executar no PC..." onkeydown="if(event.key==='Enter')enviarCmd()" />
     <button onclick="enviarCmd()">Enviar</button>
+  </div>
+  <div class="card row">
+    <button class="sec" onclick="energia('bloquear')">Bloquear PC</button>
+    <button class="sec" onclick="energia('silenciar')">Silenciar</button>
+    <input id="upFile" type="file" style="max-width:210px" />
+    <button class="sec" onclick="enviarArquivo()">Enviar p/ PC</button>
+    <button class="sec" onclick="listarArquivos()">Arquivos PC</button>
   </div>
   <div class="card"><div id="log">Pronto. Informe o token Bearer para controlar o PC.</div></div>
 <script>
@@ -127,6 +196,25 @@ async function enviarCmd(){
   const r=await fetch('/comando',{method:'POST',headers:hdr(),body:JSON.stringify({comando:c})});
   const d=await r.json(); log('J.A.R.V.I.S.: '+(d.resposta||d.erro));
   atualizarStatus(); setTimeout(atualizarTela,500);
+}
+async function energia(acao){
+  const r=await fetch('/energia',{method:'POST',headers:hdr(),body:JSON.stringify({acao})});
+  const d=await r.json(); log(d.resumo||d.erro||'OK');
+}
+async function enviarArquivo(){
+  const f=$('upFile').files&&$('upFile').files[0]; if(!f){log('Selecione um arquivo primeiro.');return;}
+  const rd=new FileReader();
+  rd.onload=async()=>{
+    const b64=String(rd.result||'').split(',')[1]||'';
+    const r=await fetch('/upload',{method:'POST',headers:hdr(),body:JSON.stringify({nome:f.name,conteudo_b64:b64})});
+    const d=await r.json(); log(d.resumo||d.erro||'Enviado');
+  };
+  rd.readAsDataURL(f);
+}
+async function listarArquivos(){
+  const r=await fetch('/arquivos',{headers:hdr()});
+  const d=await r.json();
+  log('Arquivos em Downloads/Desktop: '+((d.arquivos||[]).slice(0,12).join(', ')||'nenhum'));
 }
 $('chkAuto').onchange=()=>{clearInterval(timer);if($('chkAuto').checked)timer=setInterval(()=>{atualizarStatus();atualizarTela();},3000);};
 if($('tok').value){atualizarStatus();atualizarTela();}
@@ -204,9 +292,9 @@ class RemoteBridgeServer:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def _ler_json(self):
+            def _ler_json(self, max_bytes=32768):
                 tam = int(self.headers.get("Content-Length", "0") or 0)
-                bruto = self.rfile.read(min(tam, 32768))
+                bruto = self.rfile.read(min(tam, max_bytes))
                 return json.loads(bruto.decode("utf-8") or "{}")
 
             def _autorizar(self):
@@ -275,6 +363,38 @@ class RemoteBridgeServer:
                         self._enviar_bytes(200, "image/jpeg", buf.getvalue())
                     return
 
+                if parsed.path == "/arquivos":
+                    pasta_dl = Path.home() / "Downloads"
+                    itens = sorted(
+                        [p.name for p in pasta_dl.iterdir() if p.is_file()],
+                        key=lambda n: (pasta_dl / n).stat().st_mtime,
+                        reverse=True,
+                    )[:25] if pasta_dl.is_dir() else []
+                    self._enviar_json(200, {"ok": True, "pasta": str(pasta_dl), "arquivos": itens})
+                    return
+
+                if parsed.path == "/download":
+                    nome_arq = Path(str((qs.get("nome", [""])[0]) or "")).name
+                    alvo = (Path.home() / "Downloads" / nome_arq) if nome_arq else None
+                    if not alvo or not alvo.is_file():
+                        self._enviar_json(404, {"ok": False, "erro": "Arquivo não encontrado em Downloads."})
+                        return
+                    self._enviar_bytes(200, "application/octet-stream", alvo.read_bytes())
+                    return
+
+                if parsed.path == "/qrcode":
+                    try:
+                        import qrcode
+
+                        ends = descobrir_enderecos_remotos(porta=bridge.port)
+                        url_qr = ends.get("tailscale") or ends.get("lan") or ends.get("local")
+                        buf_qr = io.BytesIO()
+                        qrcode.make(url_qr).save(buf_qr, format="PNG")
+                        self._enviar_bytes(200, "image/png", buf_qr.getvalue())
+                    except Exception as exc:
+                        self._enviar_json(500, {"ok": False, "erro": f"Erro ao gerar QR Code: {type(exc).__name__}"})
+                    return
+
                 self._enviar_json(404, {"ok": False, "erro": "Endpoint não encontrado."})
 
             def do_POST(self):
@@ -282,7 +402,8 @@ class RemoteBridgeServer:
                     return
                 parsed = urllib.parse.urlparse(self.path)
                 try:
-                    dados = self._ler_json()
+                    limite = 12 * 1024 * 1024 if parsed.path == "/upload" else 32768
+                    dados = self._ler_json(max_bytes=limite)
                 except Exception:
                     self._enviar_json(400, {"ok": False, "erro": "JSON inválido."})
                     return
@@ -335,6 +456,43 @@ class RemoteBridgeServer:
                         )
                     except Exception as exc:
                         self._enviar_json(500, {"ok": False, "erro": f"Falha ao executar comando: {exc}"})
+                    return
+
+                if parsed.path == "/energia":
+                    acao_e = str(dados.get("acao") or "").strip().lower()
+                    if acao_e == "bloquear":
+                        try:
+                            ctypes.windll.user32.LockWorkStation()
+                            self._enviar_json(200, {"ok": True, "resumo": "Tela do PC bloqueada com segurança."})
+                        except Exception as exc:
+                            self._enviar_json(500, {"ok": False, "erro": str(exc)})
+                        return
+                    if acao_e == "silenciar":
+                        from core.tools.desktop import controlar_midia
+
+                        res_m = controlar_midia("mute")
+                        self._enviar_json(200, {"ok": True, "resumo": res_m})
+                        return
+                    self._enviar_json(400, {"ok": False, "erro": "Ação de energia inválida (use bloquear ou silenciar)."})
+                    return
+
+                if parsed.path == "/upload":
+                    import base64
+
+                    nome_raw = Path(str(dados.get("nome") or "arquivo_remoto.bin")).name
+                    nome_limpo = "".join(c for c in nome_raw if c.isalnum() or c in "._- ()")[:120] or "arquivo_remoto.bin"
+                    b64 = str(dados.get("conteudo_b64") or "").strip()
+                    if not b64:
+                        self._enviar_json(400, {"ok": False, "erro": "conteudo_b64 ausente."})
+                        return
+                    try:
+                        raw = base64.b64decode(b64)
+                        destino = Path.home() / "Downloads" / nome_limpo
+                        destino.parent.mkdir(parents=True, exist_ok=True)
+                        destino.write_bytes(raw)
+                        self._enviar_json(200, {"ok": True, "caminho": str(destino), "resumo": f"Arquivo salvo em Downloads/{nome_limpo} ({len(raw)} bytes)."})
+                    except Exception as exc:
+                        self._enviar_json(400, {"ok": False, "erro": f"Falha no upload: {type(exc).__name__}"})
                     return
 
                 self._enviar_json(404, {"ok": False, "erro": "Endpoint não encontrado."})

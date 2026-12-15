@@ -8,6 +8,148 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 PREFS_PATH = ROOT / "preferencias.json"
 
+PRESETS_MCP = {
+    "excalidraw": {
+        "name": "excalidraw",
+        "titulo": "Excalidraw MCP",
+        "descricao": "Desenha diagramas e fluxogramas ao vivo no Excalidraw.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@excalidraw/excalidraw-mcp"],
+        "enabled": True,
+    },
+    "context7": {
+        "name": "context7",
+        "titulo": "Context7 Docs",
+        "descricao": "Documentação atualizada de bibliotecas e frameworks em tempo real.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@upstash/context7-mcp"],
+        "enabled": True,
+    },
+    "fetch": {
+        "name": "fetch",
+        "titulo": "Fetch Web MCP",
+        "descricao": "Leitura limpa de páginas web e APIs em Markdown.",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["mcp-server-fetch"],
+        "enabled": True,
+    },
+    "filesystem": {
+        "name": "filesystem",
+        "titulo": "Filesystem MCP",
+        "descricao": "Acesso estruturado MCP a pastas autorizadas do PC.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", str(Path.home() / "Documents")],
+        "enabled": True,
+    },
+    "openreel": {
+        "name": "openreel",
+        "titulo": "OpenReel Video MCP",
+        "descricao": "Edita vídeos e timelines no OpenReel Desktop via MCP compacto.",
+        "transport": "stdio",
+        "command": "node",
+        "args": [
+            str(Path.home() / "AppData/Local/Programs/OpenReel/resources/app.asar.unpacked/dist/mcp-shim/index.js"),
+            "--compact",
+        ],
+        "enabled": True,
+    },
+}
+
+
+def _salvar_lista_mcp(servidores: list[dict], prefs_path=None) -> bool:
+    caminho = Path(prefs_path) if prefs_path else PREFS_PATH
+    try:
+        dados = json.loads(caminho.read_text("utf-8")) if caminho.is_file() else {}
+        if not isinstance(dados, dict):
+            dados = {}
+        dados["mcp_servers"] = servidores
+        caminho.write_text(json.dumps(dados, ensure_ascii=False), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def adicionar_servidor_mcp(
+    name: str,
+    transport: str = "http",
+    url: str = "",
+    command: str = "",
+    args: list | None = None,
+    enabled: bool = True,
+    prefs_path=None,
+) -> dict:
+    """Adiciona ou atualiza um servidor MCP (stdio ou Streamable HTTP) em preferencias.json."""
+    nome = str(name or "").strip()
+    transp = str(transport or "http").strip().lower()
+    if not nome:
+        return {"ok": False, "mensagem": "Informe um nome para o servidor MCP."}
+    if transp in ("http", "streamable_http", "streamable-http"):
+        transp = "http"
+        if not str(url or "").strip().startswith(("http://", "https://")):
+            return {"ok": False, "mensagem": "Informe uma URL HTTP/HTTPS válida para o servidor MCP."}
+        novo = {"name": nome, "transport": "http", "url": str(url).strip(), "enabled": bool(enabled)}
+    elif transp == "stdio":
+        cmd = str(command or "").strip()
+        if not cmd:
+            return {"ok": False, "mensagem": "Informe o comando executável (ex.: npx, uvx, python) para MCP stdio."}
+        novo = {
+            "name": nome,
+            "transport": "stdio",
+            "command": cmd,
+            "args": [str(a) for a in (args or []) if str(a).strip()],
+            "enabled": bool(enabled),
+        }
+    else:
+        return {"ok": False, "mensagem": "Transporte inválido. Use 'http' ou 'stdio'."}
+
+    atuais = [s for s in carregar_config_mcp(prefs_path) if str(s.get("name", "")).strip().lower() != nome.lower()]
+    atuais.append(novo)
+    if not _salvar_lista_mcp(atuais, prefs_path=prefs_path):
+        return {"ok": False, "mensagem": "Não foi possível salvar preferencias.json."}
+    return {"ok": True, "servidor": novo, "mensagem": f"Servidor MCP '{nome}' salvo com sucesso."}
+
+
+def alternar_servidor_mcp(name: str, enabled: bool, prefs_path=None) -> dict:
+    alvo = str(name or "").strip().lower()
+    atuais = carregar_config_mcp(prefs_path)
+    achou = False
+    for s in atuais:
+        if str(s.get("name", "")).strip().lower() == alvo:
+            s["enabled"] = bool(enabled)
+            achou = True
+    if not achou:
+        return {"ok": False, "mensagem": f"Servidor MCP '{name}' não encontrado."}
+    _salvar_lista_mcp(atuais, prefs_path=prefs_path)
+    return {"ok": True, "mensagem": f"Servidor MCP '{name}' {'ativado' if enabled else 'desativado'}."}
+
+
+def remover_servidor_mcp(name: str, prefs_path=None) -> dict:
+    alvo = str(name or "").strip().lower()
+    atuais = carregar_config_mcp(prefs_path)
+    filtrados = [s for s in atuais if str(s.get("name", "")).strip().lower() != alvo]
+    if len(filtrados) == len(atuais):
+        return {"ok": False, "mensagem": f"Servidor MCP '{name}' não encontrado."}
+    _salvar_lista_mcp(filtrados, prefs_path=prefs_path)
+    return {"ok": True, "mensagem": f"Servidor MCP '{name}' removido."}
+
+
+def listar_presets_mcp(prefs_path=None) -> list[dict]:
+    ativos = {str(s.get("name", "")).strip().lower() for s in carregar_config_mcp(prefs_path)}
+    return [
+        {
+            "id": k,
+            "titulo": v["titulo"],
+            "descricao": v["descricao"],
+            "transport": v["transport"],
+            "instalado": k in ativos,
+        }
+        for k, v in PRESETS_MCP.items()
+    ]
+
 
 def carregar_config_mcp(prefs_path=None) -> list[dict]:
     """Lê a lista de servidores MCP em preferencias.json sem carregar o SDK MCP."""

@@ -16,5 +16,16 @@ jarvis_memory.db-*
 jarvis_print*.png
 notas_jarvis.md
 vozes/face_*.onnx
+vozes/speaker_*.onnx
 vozes/owner_face.jpg
 vozes/owner_voice.json
+vozes/biometric_vault.json
+credentials_gdrive.json
+token_gdrive.json
+mente_jarvis/
+vozes/*.pt
+vozes/*.wav
+vozes/*.tmp
+vozes/cache_studio/
+vozes/parakeet-tdt-0.6b-v3-int8/
+logs/

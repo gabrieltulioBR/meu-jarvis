@@ -8,13 +8,15 @@ import threading
 import time
 import wave
 from collections import deque
+from contextlib import contextmanager
 from statistics import median
 
 import numpy as np
 import sounddevice as sd
 
 from core.connectivity import esta_online, reportar_falha_rede, reportar_sucesso_rede
-from core.speech import ROOT, Sintese, validar_wav
+from core.logger import log_aviso, log_erro, log_evento
+from core.speech import ROOT, Sintese, resolver_modo_tts, validar_wav
 
 WAKE = re.compile(
     r"^(?:(?:ei|oi|hey|ok|olá)[\s,]+)?(?:j[áa]rvi[sz]|jarves|j[áa]rvisse|j\.a\.r\.v\.i\.s\.?)(?=\W|$)[\s,.?!:;-]*",
@@ -28,9 +30,85 @@ _SIGLAS_MAIUSCULAS = {
 }
 
 PROMPT_STT_BILINGUE = (
-    "Transcrição em Português do Brasil com palavras e títulos em inglês como "
-    "Stranger Things, WhatsApp, Firefox, GitHub, PDF, ABNT, PowerShell, Manmis, Hallan Anderson."
+    "J.A.R.V.I.S., Gabriel, WhatsApp, Firefox, GitHub, PowerShell, PDF, ABNT, Python, Stranger Things."
 )
+
+SAMPLE_RATE_STT = 16000
+FRAME_SAMPLES = 800  # 50 ms em 16 kHz
+PRE_BUFFER_FRAMES = 8  # 400 ms de pré-buffering antes do disparo de fala
+PAUSA_SILENCIO_FRAMES = 18  # 900 ms de tolerância de pausa no meio da frase
+POS_PADDING_SILENCIO_FRAMES = 3  # 150 ms de padding final limpo
+MIN_VOZ_FRAMES = 5  # 250 ms mínimos de fala ativa para filtrar ruídos curtos
+MAX_FALA_FRAMES = 240  # 12 s máximos por turno para nunca travar em ruído contínuo
+
+_ALUCINACOES_STT_SUB = (
+    "amara.org",
+    "legendas pela comunidade",
+    "legendado por",
+    "obrigado por assistir",
+    "obrigada por assistir",
+    "inscreva-se no canal",
+    "se inscreva no canal",
+    "deixe seu like",
+    "subtitles by",
+    "thanks for watching",
+    "mbc 뉴스",
+    "transcrição em português do brasil",
+    "j.a.r.v.i.s., gabriel, whatsapp",
+)
+_ALUCINACOES_STT_EXATAS = {
+    "[musica]", "(musica)", "musica", "[silencio]", "(silencio)",
+    "[aplausos]", "(aplausos)", "[risos]", "(risos)", "♪", "…",
+}
+
+
+def normalizar_audio_pcm(pcm_bytes, alvo_rms=3200.0, ganho_max=3.5):
+    """Remove DC/hum grave (<80 Hz) e normaliza volume PCM int16 sem amplificar silêncio nem gerar clipping."""
+    if not pcm_bytes or len(pcm_bytes) < 4:
+        return pcm_bytes or b""
+    samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32)
+    if samples.size == 0:
+        return pcm_bytes
+    # Remove offset DC típico de microfones USB (ex.: ME6S) antes de medir RMS
+    sem_dc = samples - float(np.mean(samples))
+    rms = float(np.sqrt(np.mean(sem_dc * sem_dc)))
+    pico = float(np.max(np.abs(sem_dc)))
+    # Não amplifica ruído de fundo/silêncio puro
+    if rms < 65.0 or pico < 140.0:
+        return pcm_bytes
+    # Filtro passa-alta suave (~80 Hz em 16 kHz) para limpar zumbido elétrico/ventoinha preservando a voz
+    limpo = sem_dc
+    if sem_dc.size >= 400:
+        win = 200
+        kernel = np.ones(win, dtype=np.float32) / float(win)
+        limpo = sem_dc - np.convolve(sem_dc, kernel, mode="same")
+        rms = float(np.sqrt(np.mean(limpo * limpo))) or rms
+        pico = float(np.max(np.abs(limpo))) or pico
+    ganho = min(float(ganho_max), float(alvo_rms) / max(rms, 1.0), 28000.0 / max(pico, 1.0))
+    if ganho <= 1.05 and pico <= 29500.0:
+        return np.clip(limpo, -32767.0, 32767.0).astype(np.int16).tobytes()
+    ajustado = np.clip(limpo * ganho, -32767.0, 32767.0).astype(np.int16)
+    return ajustado.tobytes()
+
+
+def filtrar_transcricao_stt(texto):
+    """Remove ruído curto, pontuação isolada e alucinações clássicas de silêncio do Whisper."""
+    limpo = juntar_letras_soletradas(str(texto or "").strip())
+    if not limpo:
+        return ""
+    low = limpo.lower().strip()
+    if any(m in low for m in _ALUCINACOES_STT_SUB):
+        return ""
+    sem_acento = (
+        low.replace("ú", "u").replace("ê", "e").replace("é", "e")
+        .replace("á", "a").replace("í", "i").replace("ó", "o")
+    )
+    if sem_acento in _ALUCINACOES_STT_EXATAS:
+        return ""
+    alnum = re.sub(r"[^0-9A-Za-zÀ-ÿ]+", "", limpo)
+    if len(alnum) < 2:
+        return ""
+    return limpo
 
 
 def juntar_letras_soletradas(texto):
@@ -204,10 +282,12 @@ def tocar(wav, cancel, medidor=None, on_rms=None, stream_ctx=None, on_progresso=
 
 
 class VoiceEngine:
-    def __init__(self, on_estado, on_transcript, on_comando, on_mic, ocupado, groq, on_motor_voz=None):
+    def __init__(self, on_estado, on_transcript, on_comando, on_mic, ocupado, groq, on_motor_voz=None, on_voz_rejeitada=None, on_fallback_facial=None):
         self.estado, self.aviso, self.comando = on_estado, on_transcript, on_comando
         self.on_mic, self.ocupado = on_mic, ocupado
         self.on_motor_voz = on_motor_voz
+        self.on_voz_rejeitada = on_voz_rejeitada
+        self.on_fallback_facial = on_fallback_facial
         self.groq = groq
         self.mic_ativo = self.falando = self.modo_wake = False
         self.estado_atual = "idle"
@@ -228,6 +308,10 @@ class VoiceEngine:
         self._interrupcao_pendente = ""
         self.audio_lock = threading.Lock()
         self.mic_lock = threading.Lock()
+        self._pausa_lock = threading.Lock()
+        self._pausa_externa = threading.Event()
+        self._pausa_contador = 0
+        self._mic_antes_pausa = False
         self.sessao = 0
         self.retomar = 0
         self.vosk = None
@@ -236,6 +320,17 @@ class VoiceEngine:
         self._vad_falhas = 0
         self.tentar_groq = 0
         self.nivel = (0, 0)
+        self._sessao_vocal_liberada_ate = 0.0
+
+    def marcar_sessao_autenticada(self, ttl_s=14400.0):
+        """Marca o titular como autenticado na sessão atual para não re-perguntar voz/rosto a cada frase."""
+        self._sessao_vocal_liberada_ate = time.monotonic() + max(60.0, float(ttl_s))
+
+    def invalidar_sessao_autenticada(self):
+        self._sessao_vocal_liberada_ate = 0.0
+
+    def sessao_autenticada(self) -> bool:
+        return time.monotonic() < float(self._sessao_vocal_liberada_ate or 0.0)
 
     def _definir_estado(self, nome):
         self.estado_atual = nome
@@ -326,13 +421,17 @@ class VoiceEngine:
             return turno_id == self._turno_id and not self._cancelar_turno.is_set()
 
     def _avaliar_vad_neural(self, pcm_bytes):
-        """Consulta Silero VAD v6 no worker Python 3.12 (desativa na sessão após falhas consecutivas)."""
+        """Consulta Silero VAD v6 no worker Python 3.12 com throttle anti-travamento."""
         if not self._vad_habilitado:
             return None
+        agora = time.monotonic()
+        if (agora - getattr(self, "_ultimo_vad_ts", 0.0)) < 0.14:
+            return None
+        self._ultimo_vad_ts = agora
         try:
             from core.ai_worker import detectar_voz_vad_worker
 
-            prob = detectar_voz_vad_worker(pcm_bytes, sr=16000, timeout=0.6)
+            prob = detectar_voz_vad_worker(pcm_bytes, sr=16000, timeout=0.25)
             if prob is not None:
                 self._vad_falhas = 0
                 return prob
@@ -345,11 +444,63 @@ class VoiceEngine:
 
     def _bloqueado_anti_eco(self):
         return (
-            self.falando
+            self._pausa_externa.is_set()
+            or self.falando
             or self.estado_atual == "falando"
             or self.ocupado()
             or time.monotonic() < self.retomar
         )
+
+    def pausar_escuta_externa(self, timeout_lock=1.2):
+        """Suspende o microfone principal e bloqueia barge-in (ex.: teste/calibração de voz), aguardando liberação do stream."""
+        with self._pausa_lock:
+            self._pausa_contador += 1
+            primeira = self._pausa_contador == 1
+            if primeira:
+                self._mic_antes_pausa = bool(self.mic_ativo)
+                self._pausa_externa.set()
+        if primeira:
+            self.novo_turno()
+            self.parar_audio()
+            if self.mic_ativo:
+                self.alternar_microfone(False)
+            # Garante que o RawInputStream do _loop fechou antes de abrir outro stream de gravação
+            adquirido = self.mic_lock.acquire(timeout=float(timeout_lock))
+            if adquirido:
+                self.mic_lock.release()
+            self.aviso("Escuta pausada • Calibração")
+        return self._mic_antes_pausa
+
+    def retomar_escuta_externa(self, atraso_s=0.35):
+        """Retoma a escuta principal se estava ativa antes da pausa externa, com cooldown anti-eco."""
+        reativar = False
+        with self._pausa_lock:
+            if self._pausa_contador > 0:
+                self._pausa_contador -= 1
+            if self._pausa_contador == 0:
+                reativar = self._mic_antes_pausa
+                self._mic_antes_pausa = False
+                self._pausa_externa.clear()
+        if not self._pausa_externa.is_set():
+            self.retomar = time.monotonic() + max(0.35, float(atraso_s))
+            self.aviso("")
+            if reativar:
+                if atraso_s > 0:
+                    time.sleep(min(0.6, float(atraso_s)))
+                if not self._pausa_externa.is_set():
+                    self.alternar_microfone(True)
+            else:
+                self.repouso()
+        return reativar
+
+    @contextmanager
+    def escuta_suspensa(self, atraso_retomada=0.45):
+        """Context manager que garante silêncio total do ouvinte principal durante biometria/calibração."""
+        self.pausar_escuta_externa()
+        try:
+            yield
+        finally:
+            self.retomar_escuta_externa(atraso_s=atraso_retomada)
 
     def repouso(self):
         if not self.ocupado() and not self.falando:
@@ -364,7 +515,13 @@ class VoiceEngine:
         self.falando = False
         self.repouso()
 
-    def falar(self, texto, on_done=None, turno_id=None):
+    def falar(self, texto, on_done=None, turno_id=None, depois=None):
+        if on_done is None and depois is not None:
+            on_done = depois
+        if self._pausa_externa.is_set():
+            if on_done:
+                on_done()
+            return
         with self._turno_lock:
             if turno_id is not None and (turno_id != self._turno_id or self._cancelar_turno.is_set()):
                 return
@@ -388,10 +545,11 @@ class VoiceEngine:
             self._stream_ativo = stream_ctx
             try:
                 with self.audio_lock:
-                    limite = 85 if modo == "rvc" else 220
+                    modo_efetivo = resolver_modo_tts(modo)
+                    limite = 85 if modo_efetivo == "rvc" else 220
                     self._definir_estado("gerando")
                     for frase_trecho, wav in self.sintese.gerar_stream_com_texto(
-                        texto[:1500], modo, cancel, self.aviso, limite=limite
+                        texto[:1500], modo_efetivo, cancel, self.aviso, limite=limite
                     ):
                         if cancel.is_set() or (turno_evt is not None and turno_evt.is_set()) or (turno_id is not None and not self.turno_ativo(turno_id)):
                             cancel.set()
@@ -427,6 +585,7 @@ class VoiceEngine:
                                     self._progresso_em_curso = float(prog)
                                 self.texto_falado_ate_corte = self._snapshot_texto_falado_unsafe()
             except Exception as exc:
+                log_erro("voice.falar", f"Erro no playback/TTS (modo={modo})", exc)
                 if not cancel.is_set():
                     self.aviso("Falha de áudio • " + type(exc).__name__)
             finally:
@@ -472,34 +631,60 @@ class VoiceEngine:
             return ""
 
     def transcrever(self, pcm):
+        if not pcm or len(pcm) < FRAME_SAMPLES * 2:
+            return ""
+        pcm_norm = normalizar_audio_pcm(pcm)
         texto = ""
         if self.groq and time.monotonic() >= self.tentar_groq and esta_online():
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as f:
+                f.setparams((1, 2, SAMPLE_RATE_STT, 0, "NONE", ""))
+                f.writeframes(pcm_norm)
+            wav_bytes = buf.getvalue()
+            falha_principal = None
             try:
-                buf = io.BytesIO()
-                with wave.open(buf, "wb") as f:
-                    f.setparams((1, 2, 16000, 0, "NONE", ""))
-                    f.writeframes(pcm)
-                # Modelo completo whisper-large-v3 SEM travar language="pt" para transcrição bilíngue PT-BR + Inglês
+                # 1) Groq whisper-large-v3 (temperature=0.0 contra alucinações, bilíngue PT-BR + Inglês)
                 res = self.groq.audio.transcriptions.create(
                     model="whisper-large-v3",
-                    file=("audio.wav", buf.getvalue()),
+                    file=("audio.wav", wav_bytes),
                     timeout=8.0,
                     prompt=PROMPT_STT_BILINGUE,
+                    temperature=0.0,
                 )
                 texto = (res.text or "").strip()
                 reportar_sucesso_rede()
             except Exception as exc:
-                self.tentar_groq = time.monotonic() + 30
-                status = getattr(exc, "status_code", None)
-                msg_low = str(exc or "").lower()
-                eh_erro_api = status in (400, 401, 403, 429) or any(k in msg_low for k in ("429", "401", "403", "rate limit", "invalid api key"))
-                if not eh_erro_api:
-                    reportar_falha_rede()
+                falha_principal = exc
+                log_aviso("voice.stt", f"Groq whisper-large-v3 falhou ({type(exc).__name__}); tentando whisper-large-v3-turbo.")
+                # 2) Fallback imediato para whisper-large-v3-turbo (cota independente na Groq, ~500 ms)
+                try:
+                    res_t = self.groq.audio.transcriptions.create(
+                        model="whisper-large-v3-turbo",
+                        file=("audio.wav", wav_bytes),
+                        timeout=6.0,
+                        language="pt",
+                        prompt=PROMPT_STT_BILINGUE,
+                        temperature=0.0,
+                    )
+                    texto = (res_t.text or "").strip()
+                    reportar_sucesso_rede()
+                except Exception as exc2:
+                    log_erro("voice.stt", "Falha transcrição Groq (large-v3 + turbo)", exc2)
+                    self.tentar_groq = time.monotonic() + 30
+                    status = getattr(exc2, "status_code", None) or getattr(falha_principal, "status_code", None)
+                    msg_low = f"{falha_principal} {exc2}".lower()
+                    eh_erro_api = status in (400, 401, 403, 429) or any(
+                        k in msg_low for k in ("429", "401", "403", "rate limit", "invalid api key")
+                    )
+                    if not eh_erro_api:
+                        reportar_falha_rede()
         if not texto:
-            texto = self._transcrever_offline(pcm)
-        return juntar_letras_soletradas(texto)
+            texto = self._transcrever_offline(pcm_norm)
+        return filtrar_transcricao_stt(texto)
 
     def alternar_microfone(self, ativo):
+        if ativo and self._pausa_externa.is_set():
+            return
         if self.mic_ativo == bool(ativo):
             return
         self.sessao += 1
@@ -511,14 +696,100 @@ class VoiceEngine:
             self.aviso("")
             self.repouso()
 
+    def _confirmar_fala_silero(self, pcm_bytes) -> bool:
+        """Gate neural pré-STT (1 chamada por frase): descarta ruído puro de ventoinha/teclado sem bloquear fala real."""
+        if not self._vad_habilitado:
+            return True
+        try:
+            from core.ai_worker import detectar_voz_vad_worker
+
+            # Avalia até os primeiros 3 segundos do bloco normalizado em < 25 ms
+            amostra = normalizar_audio_pcm(pcm_bytes)[: SAMPLE_RATE_STT * 2 * 3]
+            prob = detectar_voz_vad_worker(amostra, sr=16000, reset=True, timeout=0.6)
+            if prob is not None:
+                self._vad_falhas = 0
+                return float(prob) >= 0.28
+        except Exception:
+            pass
+        return True
+
+    def _processar_segmento_voz(self, pcm, atual_fn):
+        """Processa transcrição + biometria + disparo fora da thread do microfone (evita overflow PortAudio)."""
+        try:
+            if not pcm or not atual_fn() or self._pausa_externa.is_set():
+                return
+            if not self._confirmar_fala_silero(pcm):
+                self.aviso("")
+                return
+            self.aviso("Transcrevendo…")
+            texto = self.transcrever(pcm)
+            if not atual_fn() or self._pausa_externa.is_set():
+                return
+            self.aviso("")
+            if not texto:
+                return
+            if self.modo_wake and not WAKE.match(texto):
+                return
+            try:
+                from core.voice_auth import verificar_pcm_dono, voice_auth_ativo
+
+                if voice_auth_ativo() and not self.sessao_autenticada():
+                    chk = verificar_pcm_dono(pcm)
+                    if chk.get("autorizado", False):
+                        log_evento("voice.auth", f"Voz autorizada (score={chk.get('score')}) -> sessão liberada")
+                        self.marcar_sessao_autenticada(14400.0)
+                    else:
+                        motivo = chk.get("motivo") or "Acesso vocal negado: voz não reconhecida."
+                        log_aviso("voice.auth", f"Voz rejeitada (score={chk.get('score')}): {motivo}")
+                        cmd_pendente = WAKE.sub("", texto) or "Jarvis"
+                        if callable(self.on_fallback_facial):
+                            self.aviso("Confirmando pelo rosto…")
+                            liberado = bool(self.on_fallback_facial(pcm, cmd_pendente, motivo, chk))
+                            if liberado:
+                                self.marcar_sessao_autenticada(14400.0)
+                                if not self._pausa_externa.is_set():
+                                    self.comando(cmd_pendente)
+                                return
+                        self.aviso("Confirmar voz" if chk.get("diferenca_detectada") else "Voz bloqueada")
+                        if callable(self.on_voz_rejeitada):
+                            self.on_voz_rejeitada(motivo)
+                        self.repouso()
+                        return
+            except Exception:
+                pass
+            if self._pausa_externa.is_set():
+                return
+            self.comando(WAKE.sub("", texto) or "Jarvis")
+        except Exception as exc:
+            log_erro("voice.stt_worker", "Erro no worker assíncrono de transcrição", exc)
+            self.aviso("")
+
     def _loop(self, sessao):
+        import queue as _q
+
         def ler(stream):
             raw = bytes(stream.read(800)[0])
             samples = array.array("h", raw)
-            return raw, math.sqrt(sum(x * x for x in samples) / len(samples))
+            if not samples:
+                return raw, 0.0
+            # AC RMS (remove DC bias típico de microfones USB)
+            media = sum(samples) / len(samples)
+            return raw, math.sqrt(sum((x - media) * (x - media) for x in samples) / len(samples))
 
         def atual():
-            return self.mic_ativo and self.sessao == sessao
+            return self.mic_ativo and self.sessao == sessao and not self._pausa_externa.is_set()
+
+        fila_stt = _q.Queue(maxsize=2)
+
+        def _worker_stt():
+            while True:
+                item = fila_stt.get()
+                if item is None:
+                    break
+                self._processar_segmento_voz(item, atual)
+
+        t_stt = threading.Thread(target=_worker_stt, name=f"JarvisSTT-{sessao}", daemon=True)
+        t_stt.start()
 
         try:
             with self.mic_lock, sd.RawInputStream(
@@ -528,15 +799,23 @@ class VoiceEngine:
                     return
                 self.repouso()
                 self.aviso("Calibrando microfone…")
-                base = max(170, min(2200, median(ler(stream)[1] for _ in range(8)) * 2.3))
+                leituras = sorted(ler(stream)[1] for _ in range(10))
+                # Percentil 30% ignora cliques/tosses na calibração inicial para nunca ensurdecer o mic
+                p30 = leituras[3] if len(leituras) >= 10 else median(leituras)
+                base = max(140.0, min(1400.0, p30 * 2.15))
                 self.aviso("")
-                antes = deque(maxlen=6)
-                barge_buf = deque(maxlen=6)
+                antes = deque(maxlen=PRE_BUFFER_FRAMES)
+                barge_buf = deque(maxlen=PRE_BUFFER_FRAMES)
                 barge_hits = 0
                 frames = []
                 silencio = voz = 0
                 while atual():
                     raw, rms = ler(stream)
+                    if self._pausa_externa.is_set():
+                        frames.clear()
+                        barge_buf.clear()
+                        antes.clear()
+                        break
                     em_atividade = (
                         self.falando
                         or self.estado_atual in ("falando", "gerando", "pensando")
@@ -572,6 +851,8 @@ class VoiceEngine:
                     if not frames:
                         antes.append(raw)
                         if rms <= base:
+                            # Adapta suavemente ao ruído ambiente contínuo (ventoinha/AC) sem travar
+                            base = max(140.0, min(1400.0, base * 0.985 + (rms * 2.15) * 0.015))
                             continue
                         frames = list(antes)
                         antes.clear()
@@ -583,35 +864,39 @@ class VoiceEngine:
                         silencio = 0
                     else:
                         silencio += 1
-                    if silencio < 11 and len(frames) < 300:
+                    if silencio < PAUSA_SILENCIO_FRAMES and len(frames) < MAX_FALA_FRAMES:
                         continue
-                    pcm = b"".join(frames) if voz >= 4 else None
+                    if voz >= MIN_VOZ_FRAMES:
+                        excesso_silencio = max(0, silencio - POS_PADDING_SILENCIO_FRAMES)
+                        if excesso_silencio and len(frames) > excesso_silencio + MIN_VOZ_FRAMES:
+                            frames = frames[:-excesso_silencio]
+                        pcm = b"".join(frames)
+                    else:
+                        pcm = None
                     frames.clear()
                     silencio = voz = 0
                     if not pcm:
                         self.aviso("")
                         continue
-                    self.aviso("Transcrevendo…")
-                    texto = self.transcrever(pcm)
-                    if not atual():
-                        continue
-                    self.aviso("")
-                    if not texto.strip(" .?!,") or "amara.org" in texto.lower():
-                        continue
-                    if self.modo_wake and not WAKE.match(texto):
-                        continue
                     try:
-                        from core.voice_auth import verificar_pcm_dono, voice_auth_ativo
-
-                        if voice_auth_ativo():
-                            chk = verificar_pcm_dono(pcm)
-                            if not chk.get("autorizado", True):
-                                self.aviso("Voz não reconhecida")
-                                continue
-                    except Exception:
-                        pass
-                    self.comando(WAKE.sub("", texto) or "Jarvis")
+                        fila_stt.put_nowait(pcm)
+                    except _q.Full:
+                        # Descarta bloco antigo se houver backlog para manter latência em tempo real
+                        try:
+                            fila_stt.get_nowait()
+                        except _q.Empty:
+                            pass
+                        try:
+                            fila_stt.put_nowait(pcm)
+                        except _q.Full:
+                            pass
         except Exception as exc:
+            log_erro("voice.mic", "Erro no loop de microfone/captura", exc)
             if atual():
                 self.alternar_microfone(False)
                 self.aviso("Microfone ou transcrição indisponível • " + type(exc).__name__)
+        finally:
+            try:
+                fila_stt.put_nowait(None)
+            except Exception:
+                pass

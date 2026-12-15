@@ -357,18 +357,18 @@ def _capturar_imagem(regiao=None):
         return ImageGrab.grab(bbox=bbox).convert("RGB")
 
 
-def _imagem_para_b64(img, largura_max=1024):
+def _imagem_para_b64(img, largura_max=1600, quality=88):
     copia = img.convert("RGB")
     if copia.width > largura_max:
         escala = largura_max / float(copia.width)
         copia = copia.resize((largura_max, max(1, int(copia.height * escala))), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    copia.save(buf, format="JPEG", quality=74, optimize=True)
+    copia.save(buf, format="JPEG", quality=int(quality), subsampling=0, optimize=True)
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def capturar_screenshot_b64(regiao=None, largura_max=1024):
-    """Captura screenshot redimensionada em JPEG base64 para modelos multimodais."""
+def capturar_screenshot_b64(regiao=None, largura_max=1600):
+    """Captura screenshot em alta nitidez (subsampling=0) JPEG base64 para modelos multimodais."""
     img = _capturar_imagem(regiao=regiao)
     return _imagem_para_b64(img, largura_max=largura_max)
 
@@ -789,13 +789,27 @@ def formatar_inspecao_texto(dados):
     return "\n".join(linhas)
 
 
+def apontar_na_tela(x, y, rotulo="", duracao_s=2.0):
+    """Desenha uma retícula luminosa click-through com etiqueta em (x, y) para mostrar visualmente onde clicar (estilo Skydive)."""
+    ix, iy = int(x), int(y)
+    txt = str(rotulo or "Aqui").strip()[:42]
+    overlay.apontar(ix, iy, rotulo=txt, duracao_s=float(duracao_s))
+    return f"Marcador visual exibido em ({ix}, {iy}): '{txt}'."
+
+
 def _executar_acao_em_coordenada(cx, cy, nome_exib, tipo_exib, acao, texto, pressionar_enter, regiao=None):
     import pyautogui
     import pyperclip
+    from core.overlay import aborto_solicitado
 
+    if aborto_solicitado():
+        return "Automação interrompida pelo usuário (duplo Esc)."
     acao_norm = (acao or "clicar").strip().lower()
     hash_antes = _hash_tela(regiao)
+    overlay.definir_anotacao(cx, cy, rotulo=nome_exib[:28] or acao_norm, duracao_s=1.2)
     mover_mouse_real(cx, cy, rotulo=f"JARVIS • {nome_exib[:18]}", duration=0.35)
+    if aborto_solicitado():
+        return "Automação interrompida pelo usuário (duplo Esc)."
 
     if acao_norm in ("clicar", "click"):
         pyautogui.click(cx, cy)

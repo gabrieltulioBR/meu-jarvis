@@ -7,63 +7,104 @@
   let wakeAtivo = false;
   let estadoAtual = "idle";
   let movimentoAtual = "vivo";
+  let chamadaEstado = "idle";
+  let chamadaInicioMs = 0;
+  let chamadaTimer = null;
 
   const body = document.body;
   const cmdInput = document.getElementById("cmd");
   const avisoBadge = document.getElementById("avisoBadge");
+  const btnCall = document.getElementById("btnCall");
+  const callLabel = document.getElementById("callLabel");
   const btnMic = document.getElementById("btnMic");
   const btnStop = document.getElementById("btnStop");
-  const btnWake = document.getElementById("btnWake");
-  const wakeLabel = document.getElementById("wakeLabel");
   const btnHud = document.getElementById("btnHud");
   const statusText = document.getElementById("statusText");
   const micLiveBar = document.getElementById("micLiveBar");
+  const liveStepsFeed = document.getElementById("liveStepsFeed");
   const chatFeed = document.getElementById("chatFeed");
+  let passosAoVivo = [];
   const miniLabel = document.getElementById("miniLabel");
-  const voiceNameLabel = document.getElementById("voiceNameLabel");
-  const routeBadge = document.getElementById("routeBadge");
-  const workerBadge = document.getElementById("workerBadge");
-  const settingsDrawer = document.getElementById("settingsDrawer");
+  const offlineBadge = document.getElementById("offlineBadge");
+  const syncBadge = document.getElementById("syncBadge");
   const hudPanel = document.getElementById("hudPanel");
+  const chatEmptyState = document.getElementById("chatEmptyState");
 
   function syncBodyClasses() {
     body.classList.toggle("hud-aberto", hudAberto);
     body.classList.toggle("modo-mini", modoMini);
     body.dataset.view = modoMini ? "mini" : (hudAberto ? "orbe" : "barra");
     if (hudPanel) hudPanel.setAttribute("aria-hidden", String(!hudAberto || modoMini));
-    btnMic.classList.toggle("ativo", micAtivo);
-    btnMic.setAttribute("aria-pressed", String(micAtivo));
-    btnHud.classList.toggle("aberto", hudAberto);
-    btnWake.classList.toggle("ativo", wakeAtivo);
-    wakeLabel.textContent = wakeAtivo ? "Só Jarvis" : "Livre";
+    if (btnMic) {
+      btnMic.classList.toggle("ativo", micAtivo);
+      btnMic.setAttribute("aria-pressed", String(micAtivo));
+    }
+    if (btnHud) btnHud.classList.toggle("aberto", hudAberto);
   }
 
   function atualizarTextoStatus() {
     if (estadoAtual === "falando") {
-      statusText.textContent = "Falando";
-      miniLabel.textContent = "FALANDO";
-      btnStop.hidden = false;
+      if (statusText) statusText.textContent = "Falando";
+      if (miniLabel) miniLabel.textContent = "FALANDO";
+      if (btnStop) btnStop.hidden = false;
     } else if (estadoAtual === "gerando") {
-      statusText.textContent = "Preparando voz...";
-      miniLabel.textContent = "VOZ";
-      btnStop.hidden = false;
+      if (statusText) statusText.textContent = "Preparando voz…";
+      if (miniLabel) miniLabel.textContent = "VOZ";
+      if (btnStop) btnStop.hidden = false;
     } else if (estadoAtual === "pensando") {
-      statusText.textContent = "Processando...";
-      miniLabel.textContent = "PENSANDO";
-      btnStop.hidden = true;
+      const ultimoPasso = passosAoVivo.length ? passosAoVivo[passosAoVivo.length - 1] : "Analisando…";
+      if (statusText) statusText.textContent = ultimoPasso;
+      if (miniLabel) miniLabel.textContent = "AGINDO";
+      if (btnStop) btnStop.hidden = true;
     } else if (estadoAtual === "ouvindo" || micAtivo) {
-      statusText.textContent = wakeAtivo ? "Aguardando 'Jarvis'" : "Ouvindo";
-      miniLabel.textContent = "OUVINDO";
-      btnStop.hidden = true;
+      if (statusText) statusText.textContent = wakeAtivo ? "Aguardando 'Jarvis'" : "Ouvindo";
+      if (miniLabel) miniLabel.textContent = "OUVINDO";
+      if (btnStop) btnStop.hidden = true;
     } else {
-      statusText.textContent = "Pronto";
-      miniLabel.textContent = "J.A.R.V.I.S.";
-      btnStop.hidden = true;
+      if (statusText) statusText.textContent = "Pronto";
+      if (miniLabel) miniLabel.textContent = "J.A.R.V.I.S.";
+      if (btnStop) btnStop.hidden = true;
     }
   }
 
+  function renderPassosHUD() {
+    if (!liveStepsFeed) return;
+    if (!passosAoVivo.length) {
+      liveStepsFeed.hidden = true;
+      liveStepsFeed.innerHTML = "";
+      return;
+    }
+    liveStepsFeed.hidden = false;
+    liveStepsFeed.innerHTML = "";
+    const ultimos = passosAoVivo.slice(-4);
+    ultimos.forEach((txt, idx) => {
+      const linha = document.createElement("div");
+      const ativo = idx === ultimos.length - 1 && estadoAtual === "pensando";
+      linha.className = `live-step-item ${ativo ? "ativo" : "feito"}`;
+      linha.textContent = `${ativo ? "●" : "✓"} ${txt}`;
+      liveStepsFeed.appendChild(linha);
+    });
+  }
+
+  window.progressoAcao = function(texto) {
+    const msg = String(texto || "").trim();
+    if (!msg) return;
+    if (!passosAoVivo.length || passosAoVivo[passosAoVivo.length - 1] !== msg) {
+      passosAoVivo.push(msg);
+      if (passosAoVivo.length > 10) passosAoVivo.shift();
+    }
+    if (statusText) statusText.textContent = msg;
+    window.aviso(msg.slice(0, 44));
+    renderPassosHUD();
+  };
+
   window.estado = function(nome) {
     estadoAtual = nome || "idle";
+    if (estadoAtual === "pensando" && !passosAoVivo.length) {
+      passosAoVivo = ["Analisando seu pedido…"];
+    } else if (estadoAtual === "idle") {
+      passosAoVivo = [];
+    }
     body.classList.remove(
       "estado-idle",
       "estado-ouvindo",
@@ -74,20 +115,25 @@
     body.classList.add(`estado-${estadoAtual}`);
     if (window.__jarvisOrbController) window.__jarvisOrbController.setEstado(estadoAtual);
     atualizarTextoStatus();
+    renderPassosHUD();
   };
 
   window.aviso = function(texto) {
     const msg = String(texto || "").trim();
-    avisoBadge.hidden = !msg;
-    avisoBadge.textContent = msg;
+    if (avisoBadge) {
+      avisoBadge.hidden = !msg;
+      avisoBadge.textContent = msg;
+    }
   };
 
   window.microfone = function(val) {
     if (typeof val === "boolean") {
       micAtivo = val;
-      btnMic.classList.toggle("ativo", micAtivo);
-      btnMic.setAttribute("aria-pressed", String(micAtivo));
-      if (!micAtivo) {
+      if (btnMic) {
+        btnMic.classList.toggle("ativo", micAtivo);
+        btnMic.setAttribute("aria-pressed", String(micAtivo));
+      }
+      if (!micAtivo && micLiveBar) {
         micLiveBar.hidden = true;
         micLiveBar.textContent = "";
       }
@@ -95,8 +141,10 @@
       return;
     }
     const msg = String(val || "").trim();
-    micLiveBar.hidden = !msg || !micAtivo;
-    micLiveBar.textContent = msg;
+    if (micLiveBar) {
+      micLiveBar.hidden = !msg || !micAtivo;
+      micLiveBar.textContent = msg;
+    }
   };
 
   window.nivelAudio = function(nivel) {
@@ -104,40 +152,47 @@
   };
 
   window.stats = function(cpu, ram) {
-    document.getElementById("statCpu").textContent = `CPU ${cpu}%`;
-    document.getElementById("statRam").textContent = `RAM ${ram}%`;
+    const c = document.getElementById("statCpu");
+    const r = document.getElementById("statRam");
+    if (c) c.textContent = `CPU ${cpu}%`;
+    if (r) r.textContent = `RAM ${ram}%`;
   };
 
-  window.motorVoz = function(motor) {
-    if (motor && voiceNameLabel) {
-      voiceNameLabel.textContent = String(motor);
-    }
-  };
+  window.motorVoz = function() {};
 
-  window.rotaIA = function(rota) {
-    if (routeBadge && rota) {
-      routeBadge.textContent = String(rota);
-    }
-  };
+  window.rotaIA = function() {};
 
-  window.workerStatus = function(status) {
-    if (workerBadge && status) {
-      workerBadge.textContent = String(status);
+  window.workerStatus = function() {};
+
+  window.syncStatus = function(pendente, sessoes = 0) {
+    if (!syncBadge) return;
+    const temPendencia = Boolean(pendente);
+    syncBadge.hidden = !temPendencia;
+    if (temPendencia) {
+      const n = Number(sessoes || 0);
+      syncBadge.textContent = n > 0 ? `Sync (${n})` : "Sync";
     }
   };
 
   window.conectividade = function(status) {
     const modoRede = status === "offline" ? "offline" : "online";
     body.dataset.rede = modoRede;
+    if (offlineBadge) offlineBadge.hidden = modoRede !== "offline";
     if (modoRede === "offline") {
-      window.rotaIA("Offline");
-      window.aviso("Modo offline ativo");
-    } else if (avisoBadge.textContent === "Modo offline ativo") {
+      window.aviso("Modo offline");
+    } else if (avisoBadge && avisoBadge.textContent === "Modo offline") {
       window.aviso("");
     }
   };
 
+  window.notificar = function(titulo, mensagem) {
+    const msg = String(mensagem || titulo || "").trim();
+    if (msg) window.aviso(msg.slice(0, 46));
+  };
+
   window.mensagem = function(role, texto, origem = "", ms = null) {
+    if (!chatFeed || !texto) return;
+    if (chatEmptyState) chatEmptyState.hidden = true;
     const item = document.createElement("div");
     item.className = `msg ${role === "user" ? "user" : "jarvis"}`;
 
@@ -148,30 +203,6 @@
       badge.className = "meta-badge";
       badge.textContent = "J.A.R.V.I.S.";
       meta.appendChild(badge);
-      if (origem) {
-        const rBadge = document.createElement("span");
-        rBadge.className = "meta-route";
-        rBadge.textContent = String(origem);
-        meta.appendChild(rBadge);
-      }
-      if (ms !== null && ms !== undefined) {
-        const tempo = document.createElement("span");
-        tempo.textContent = `${(Number(ms) / 1000).toFixed(1)}s`;
-        meta.appendChild(tempo);
-      }
-      const btnCopy = document.createElement("button");
-      btnCopy.type = "button";
-      btnCopy.className = "msg-copy-btn";
-      btnCopy.textContent = "Copiar";
-      btnCopy.title = "Copiar resposta";
-      btnCopy.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(texto || "");
-          btnCopy.textContent = "Copiado";
-          setTimeout(() => { btnCopy.textContent = "Copiar"; }, 1400);
-        } catch (_) {}
-      };
-      meta.appendChild(btnCopy);
       item.appendChild(meta);
     }
 
@@ -190,6 +221,25 @@
     if (focar && cmdInput) cmdInput.focus();
   };
 
+  window.animarEntradaTopo = function() {
+    const bar = document.getElementById("topBar");
+    if (!bar) return;
+    bar.classList.remove("glide-in");
+    void bar.offsetWidth;
+    bar.classList.add("glide-in");
+    setTimeout(() => bar.classList.remove("glide-in"), 520);
+  };
+
+  window.abrirChatSeparado = async function(secao = "chats") {
+    if (api() && typeof api().abrir_studio === "function") {
+      await api().abrir_studio(secao || "chats", false);
+    }
+  };
+
+  window.abrirModalVoz = async function() {
+    await window.abrirChatSeparado("config");
+  };
+
   window.toggleHUD = async function() {
     modoMini = false;
     hudAberto = !hudAberto;
@@ -198,7 +248,6 @@
   };
 
   window.minimizar = async function() {
-    settingsDrawer.hidden = true;
     modoMini = true;
     syncBodyClasses();
     if (api()) await api().definir_modo("mini", true);
@@ -213,85 +262,68 @@
 
   window.toggleMic = async function() {
     micAtivo = !micAtivo;
-    btnMic.classList.toggle("ativo", micAtivo);
-    btnMic.setAttribute("aria-pressed", String(micAtivo));
+    if (btnMic) {
+      btnMic.classList.toggle("ativo", micAtivo);
+      btnMic.setAttribute("aria-pressed", String(micAtivo));
+    }
     if (!micAtivo) window.microfone("");
     atualizarTextoStatus();
     if (api()) await api().alternar_microfone(micAtivo);
   };
 
-  window.toggleWake = async function() {
-    wakeAtivo = !wakeAtivo;
-    syncBodyClasses();
-    atualizarTextoStatus();
-    const cfg = await carregarConfigAtual();
-    if (cfg && api()) await api().configurar(cfg.voz, wakeAtivo, cfg.local_stt, movimentoAtual);
-  };
-
   window.pararFala = async function() { if (api()) await api().parar(); };
   window.fecharApp = async function() { if (api()) await api().fechar(); };
+
+  function atualizarRelogioChamada() {
+    if (!callLabel) return;
+    if (chamadaEstado === "ligando") {
+      callLabel.textContent = "Ligando…";
+      return;
+    }
+    if (chamadaEstado === "ativa") {
+      const segs = Math.max(0, Math.floor((Date.now() - chamadaInicioMs) / 1000));
+      const mm = String(Math.floor(segs / 60)).padStart(2, "0");
+      const ss = String(segs % 60).padStart(2, "0");
+      callLabel.textContent = `${mm}:${ss}`;
+      return;
+    }
+    callLabel.textContent = "Ligar";
+  }
+
+  window.estadoChamada = function(est) {
+    chamadaEstado = est || "idle";
+    body.classList.remove("chamada-ligando", "chamada-ativa");
+    if (chamadaTimer) { clearInterval(chamadaTimer); chamadaTimer = null; }
+    if (chamadaEstado === "ligando") {
+      body.classList.add("chamada-ligando");
+      atualizarRelogioChamada();
+    } else if (chamadaEstado === "ativa") {
+      body.classList.add("chamada-ativa");
+      chamadaInicioMs = Date.now();
+      atualizarRelogioChamada();
+      chamadaTimer = setInterval(atualizarRelogioChamada, 1000);
+    } else {
+      atualizarRelogioChamada();
+    }
+  };
+
+  window.alternarChamada = async function() {
+    if (!api()) return;
+    if (chamadaEstado === "idle") {
+      if (typeof api().iniciar_chamada_jarvis === "function") await api().iniciar_chamada_jarvis();
+    } else {
+      if (typeof api().encerrar_chamada_jarvis === "function") await api().encerrar_chamada_jarvis();
+    }
+  };
+  window.skydiveAtualizado = function(ativo) { body.classList.toggle("skydive-ativo", Boolean(ativo)); };
+  window.skydiveStatus = function(janela) {
+    if (body.classList.contains("skydive-ativo") && janela) window.aviso(`Skydive • ${janela}`);
+  };
 
   async function carregarConfigAtual() {
     if (!api() || typeof api().configuracao !== "function") return null;
     try { return await api().configuracao(); } catch (_) { return null; }
   }
-
-  window.toggleSettings = async function() {
-    if (!settingsDrawer.hidden) {
-      settingsDrawer.hidden = true;
-      return;
-    }
-    const cfg = await carregarConfigAtual();
-    if (cfg) {
-      const selVoz = document.getElementById("selVoz");
-      selVoz.innerHTML = "";
-      for (const m of (cfg.modos || ["rapida", "mudo"])) {
-        const opt = document.createElement("option");
-        opt.value = m;
-        opt.textContent = window.__jarvisOrbController ? window.__jarvisOrbController.rotuloVoz(m) : m;
-        if (m === cfg.voz) opt.selected = true;
-        selVoz.appendChild(opt);
-      }
-      document.getElementById("selMovimento").value = cfg.movimento || movimentoAtual;
-      document.getElementById("chkWake").checked = Boolean(cfg.wake);
-      document.getElementById("chkLocalStt").checked = Boolean(cfg.local_stt);
-      document.getElementById("lblLocalStt").style.display = cfg.whisper ? "flex" : "none";
-      if (cfg.worker_status) window.workerStatus(cfg.worker_status);
-    }
-    settingsDrawer.hidden = false;
-  };
-
-  window.testarVozPreview = async function() {
-    if (api() && typeof api().testar_voz === "function") await api().testar_voz();
-  };
-
-  window.acaoBiometria = async function(tipo) {
-    settingsDrawer.hidden = true;
-    if (api() && typeof api().acao_rapida_biometria === "function") {
-      await api().acao_rapida_biometria(tipo);
-    }
-  };
-
-  window.salvarConfiguracoes = async function() {
-    const voz = document.getElementById("selVoz").value || "rapida";
-    const movimento = document.getElementById("selMovimento").value || "vivo";
-    const wake = document.getElementById("chkWake").checked;
-    const localStt = document.getElementById("chkLocalStt").checked;
-
-    movimentoAtual = movimento;
-    wakeAtivo = wake;
-    body.classList.remove("motion-vivo", "motion-suave", "motion-parado");
-    body.classList.add(`motion-${movimentoAtual}`);
-    if (window.__jarvisOrbController) window.__jarvisOrbController.setMovimento(movimentoAtual);
-    voiceNameLabel.textContent = window.__jarvisOrbController ? window.__jarvisOrbController.rotuloVoz(voz) : voz;
-
-    if (api() && typeof api().configurar === "function") {
-      await api().configurar(voz, wakeAtivo, localStt, movimentoAtual);
-    }
-    syncBodyClasses();
-    atualizarTextoStatus();
-    settingsDrawer.hidden = true;
-  };
 
   cmdInput.addEventListener("keydown", async (ev) => {
     if (ev.key === "Enter") {
@@ -305,9 +337,37 @@
 
   document.addEventListener("keydown", async (ev) => {
     if (ev.key === "Escape") {
-      if (!settingsDrawer.hidden) settingsDrawer.hidden = true;
-      else if (estadoAtual === "falando" || estadoAtual === "gerando") await window.pararFala();
+      if (estadoAtual === "falando" || estadoAtual === "gerando") await window.pararFala();
     }
+  });
+
+  // Captura automática de erros JS na barra flutuante -> grava em logs/erros.log
+  window.addEventListener("error", (ev) => {
+    try {
+      if (api() && typeof api().registrar_erro_js === "function") {
+        api().registrar_erro_js(
+          "hud",
+          String(ev.message || "Erro JS"),
+          String(ev.filename || "app.js"),
+          ev.lineno || 0,
+          ev.error && ev.error.stack ? String(ev.error.stack) : ""
+        );
+      }
+    } catch (_) {}
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    try {
+      if (api() && typeof api().registrar_erro_js === "function") {
+        const r = ev.reason;
+        api().registrar_erro_js(
+          "hud.promise",
+          String((r && r.message) || r || "Promise rejeitada"),
+          "app.js",
+          0,
+          r && r.stack ? String(r.stack) : ""
+        );
+      }
+    } catch (_) {}
   });
 
   window.addEventListener("pywebviewready", async () => {
@@ -315,11 +375,10 @@
     if (cfg) {
       wakeAtivo = Boolean(cfg.wake);
       movimentoAtual = cfg.movimento || "vivo";
-      voiceNameLabel.textContent = window.__jarvisOrbController ? window.__jarvisOrbController.rotuloVoz(cfg.voz) : cfg.voz;
       body.classList.remove("motion-vivo", "motion-suave", "motion-parado");
       body.classList.add(`motion-${movimentoAtual}`);
       if (window.__jarvisOrbController) window.__jarvisOrbController.setMovimento(movimentoAtual);
-      if (cfg.worker_status) window.workerStatus(cfg.worker_status);
+      window.syncStatus(Boolean(cfg.sync_pendente), cfg.sessoes_offline_acumuladas || 0);
       syncBodyClasses();
       atualizarTextoStatus();
     }
