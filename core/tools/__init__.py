@@ -1215,6 +1215,22 @@ TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "delegar_opencode",
+            "description": "Delega tarefas estruturadas de engenharia (refatoração multi-arquivo, criação de projeto completo ou depuração complexa) para o OpenCode CLI sob demanda, devolvendo apenas o resumo compacto.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tarefa": {"type": "string", "description": "Descrição objetiva do que o OpenCode deve planejar, implementar ou corrigir."},
+                    "pasta": {"type": "string", "description": "Pasta do projeto permitida (ex: '.', 'downloads', caminho em Documents/Desktop).", "default": "."},
+                    "modelo": {"type": "string", "description": "Opcional: provider/model específico para o OpenCode.", "default": ""},
+                },
+                "required": ["tarefa"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "listar_tarefas_background",
             "description": "Lista tarefas rodando em segundo plano (multitarefa paralela) e seus resultados.",
             "parameters": {"type": "object", "properties": {}},
@@ -1336,7 +1352,7 @@ _GRUPOS_TOOL_SEARCH = (
     (("tela", "clica", "clicar", "janela", "botao", "botão", "print", "foto", "captur", "olh", "vej", "ver ", "zoom", "ampli", "pequeno", "lupa", "aponta", "mostrar onde", "mouse", "digita", "atalho", "teclado"), {"inspecionar_janela_ativa", "analisar_tela_atual", "dar_zoom_regiao_tela", "verificar_texto_na_tela", "clicar_elemento_id", "interagir_elemento_ui", "apontar_na_tela", "obter_print_tela", "controlar_mouse", "digitar_texto", "pressionar_atalho", "focar_janela", "abrir_teclado_virtual"}),
     (("firefox", "navegador", "site", "aba", "url", "youtube", "google", "agent-browser", "legenda", "video do youtube", "vídeo do youtube", "reddit", "repositorio", "repositório", "openreel"), {"controlar_navegador", "usar_agent_browser", "usar_agent_reach", "inspecionar_janela_ativa", "clicar_elemento_id"}),
     (("pdf", "abnt", "trabalho", "redacao", "redação", "arquivo", "documento", "docx", "word", "excel", "planilha", "xlsx", "assinar", "juntar pdf", "extrair pagina", "copiar", "clipboard", "area de transferencia", "colecao", "coleção", "indexar", "apostila", "slide", "slides", "apresentacao", "apresentação", "powerpoint", "deck", "diagrama", "fluxograma", "mapa mental", "arquitetura", "qrcode", "qr code", "organizar downloads", "organizar pasta"), {"criar_pdf", "manipular_pdf", "criar_docx", "criar_planilha_excel", "criar_apresentacao", "criar_diagrama", "gerar_qrcode", "ler_arquivo", "gerenciar_clipboard", "consultar_colecao", "buscar_no_pc", "buscar_texto_arquivos", "organizar_pasta_cowork"}),
-    (("pc", "ram", "cpu", "disco", "sistema", "powershell", "pasta", "html", "css", "js", "javascript", "python", "script", "codigo", "código", "pagina", "página", "site", "projeto", "criar", "crie", "salvar", "salve", "downloads", "download", "desktop", "documentos", "git", "github", "lembrete", "timer", "alerta", "volume", "musica", "música", "tarefa", "tarefas", "kanban", "pendente", "rotina", "rotinas", "bom dia", "modo foco", "teleprompter", "roteiro", "ripgrep", "procurar texto", "wifi", "wi-fi", "roteador", "ip", "lan", "rede", "ssh", "vps", "acordar pc", "wol", "sql", "banco de dados", "sqlite", "testar codigo", "validar projeto", "programar", "segundo plano", "multitarefa"), {"diagnosticar_sistema", "agendar_lembrete", "executar_git_gh", "buscar_no_pc", "buscar_texto_arquivos", "gerenciar_sistema_arquivos", "executar_powershell", "controlar_midia", "gerenciar_tarefas", "gerenciar_rotinas", "abrir_teleprompter", "escanear_rede_wifi", "acordar_pc_wol", "executar_ssh_remoto", "consultar_sql_local", "mapear_projeto_codigo", "validar_projeto_codigo", "listar_tarefas_background"}),
+    (("pc", "ram", "cpu", "disco", "sistema", "powershell", "pasta", "html", "css", "js", "javascript", "python", "script", "codigo", "código", "pagina", "página", "site", "projeto", "criar", "crie", "salvar", "salve", "downloads", "download", "desktop", "documentos", "git", "github", "lembrete", "timer", "alerta", "volume", "musica", "música", "tarefa", "tarefas", "kanban", "pendente", "rotina", "rotinas", "bom dia", "modo foco", "teleprompter", "roteiro", "ripgrep", "procurar texto", "wifi", "wi-fi", "roteador", "ip", "lan", "rede", "ssh", "vps", "acordar pc", "wol", "sql", "banco de dados", "sqlite", "testar codigo", "validar projeto", "programar", "segundo plano", "multitarefa", "opencode", "refator", "arquitetura", "debug", "depur"), {"diagnosticar_sistema", "agendar_lembrete", "executar_git_gh", "buscar_no_pc", "buscar_texto_arquivos", "gerenciar_sistema_arquivos", "executar_powershell", "controlar_midia", "gerenciar_tarefas", "gerenciar_rotinas", "abrir_teleprompter", "escanear_rede_wifi", "acordar_pc_wol", "executar_ssh_remoto", "consultar_sql_local", "mapear_projeto_codigo", "validar_projeto_codigo", "delegar_opencode", "listar_tarefas_background"}),
     (("financa", "finança", "gastei", "gasto", "despesa", "receita", "saldo", "pix", "dinheiro", "crm", "contato", "apelido", "agenda", "compromisso", "reuniao", "reunião", "calendario", "calendário", "ics", "keep", "nota", "post", "legenda", "hashtag", "seo", "auditar site", "acompanhar tela", "observar tela", "pensieve", "o que eu estava vendo", "clipe", "clipes", "zoom", "recordly"), {"gerenciar_financas", "gerenciar_contatos_crm", "gerenciar_agenda", "gerenciar_notas_keep", "gerenciar_posts", "auditar_seo_site", "observar_tela_continuo", "buscar_memoria_visual", "cortar_clipes_video", "gravar_tela_zoom"}),
     (("voz", "rosto", "facial", "seguranca", "segurança", "biometria", "drive", "nuvem", "sincroniz", "skill", "plugin", "plugins", "mcp", "remoto", "tailscale", "conectar", "baixar plugin", "excalidraw"), {"gerenciar_biometria_voz", "protocolo_seguranca_facial", "sincronizar_memoria_nuvem", "gerenciar_skills", "gerenciar_mcp_plugins"}),
     (("traduz", "tradução", "traducao", "ingles", "inglês", "espanhol", "pesquisa profunda", "perplexity", "fontes", "transcrev", "audio", "áudio", "mp3", "wav", "ogg", "opus", "m4a", "ouvir", "escute", "escuta", "video", "vídeo", "mp4", "mkv", "mov", "assistir", "reuniao", "reunião", "podcast", "auditar", "auditoria", "vulnerabilidade", "alternativa", "gratis", "grátis", "open source", "opensource", "gws", "google workspace", "gmail", "agenda", "upscale", "melhorar imagem", "aumentar resolucao", "aumentar resolução", "gravar tela", "grava tela", "gravacao de tela", "gravação de tela", "video da tela", "vídeo da tela", "editar video", "cortar video", "extrair audio", "comprimir video", "reels", "shorts", "ffmpeg"), {"analisar_audio", "analisar_video", "traduzir_texto", "pesquisa_profunda", "transcrever_arquivo_audio", "gerar_podcast_resumo", "auditar_codigo_seguranca", "consultar_alternativa_opensource", "executar_google_workspace_cli", "melhorar_imagem_upscale", "gravar_tela_video", "editar_video_ffmpeg"}),
@@ -2074,6 +2090,21 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
 
             rvp_c = validar_projeto_codigo(pasta=args.get("pasta", "."), alvo_arquivo=args.get("alvo_arquivo", ""))
             return resposta_estruturada(bool(rvp_c.get("ok")), rvp_c.get("mensagem", "Concluído."), dados=rvp_c)
+
+        if nome == "delegar_opencode":
+            from core.coder_agent import delegar_opencode
+
+            roc = delegar_opencode(
+                tarefa=args.get("tarefa", ""),
+                pasta=args.get("pasta", "."),
+                modelo=args.get("modelo", ""),
+            )
+            return resposta_estruturada(
+                bool(roc.get("ok")),
+                roc.get("mensagem", "Concluído."),
+                dados=roc,
+                proximo_passo="" if roc.get("ok") else "Valide a pasta permitida ou ajuste a tarefa antes de tentar novamente.",
+            )
 
         if nome == "listar_tarefas_background":
             from core.task_runner import task_runner

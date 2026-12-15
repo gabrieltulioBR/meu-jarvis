@@ -68,6 +68,15 @@ _RE_PESQUISA = re.compile(
     r"\b(pesquis|busc|not[ií]cia|pre[cç]o|d[oó]lar|youtube|legenda|seo|auditar|resum[eo]\s+do\s+site|https?://)\b",
     re.I,
 )
+_RE_THINKING_PROFUNDO = re.compile(
+    r"\b("
+    r"arquitetur\w*|planej\w*|plano\s+t[eé]cnico|roadmap|depur\w*|debug\w*|causa\s+raiz|"
+    r"refator\w*|trade[\s\-]?off\w*|otimiz\w+\s+algoritm\w*|design\s+de\s+sistema|"
+    r"an[aá]lise\s+profunda|racioc[ií]nio\s+profundo|passo\s+a\s+passo\s+t[eé]cnico|"
+    r"revis[aã]o\s+arquitetural|diagn[oó]stico\s+profundo"
+    r")\b",
+    re.I,
+)
 
 
 @contextmanager
@@ -118,14 +127,38 @@ def _conn():
         conn.close()
 
 
-def analisar_intencao_cognitiva(texto: str, usar_visao: bool = False) -> dict:
-    """Classifica o pedido e devolve a estratégia cognitiva ideal (categoria, prioridade visual e max_tokens)."""
+def deve_ativar_thinking(
+    texto: str,
+    usar_visao: bool = False,
+    origem_voz: bool = False,
+    hud_flutuante: bool = False,
+    categoria: str = "",
+) -> bool:
+    """Padrão NeMo-Agent-Toolkit: mantém thinking=False em voz/HUD/tela rápida e ativa só em arquitetura/planejamento/depuração complexa."""
+    if origem_voz or hud_flutuante or usar_visao:
+        return False
+    if categoria == "visao_desktop":
+        return False
+    t = str(texto or "").strip()
+    if len(t) < 12 or _RE_VISAO_DESKTOP.search(t):
+        return False
+    return bool(_RE_THINKING_PROFUNDO.search(t))
+
+
+def analisar_intencao_cognitiva(
+    texto: str,
+    usar_visao: bool = False,
+    origem_voz: bool = False,
+    hud_flutuante: bool = False,
+) -> dict:
+    """Classifica o pedido e devolve a estratégia cognitiva ideal (categoria, prioridade visual, thinking e max_tokens)."""
     t = str(texto or "").strip()
     if usar_visao or _RE_VISAO_DESKTOP.search(t):
         return {
             "categoria": "visao_desktop",
             "exige_raciocinio_forte": True,
             "preferir_visao": True,
+            "enable_thinking": False,
             "max_tokens": 1600,
             "diretriz": (
                 "[ESTRATÉGIA COGNITIVA — AÇÃO VISUAL NO PC]: "
@@ -138,21 +171,25 @@ def analisar_intencao_cognitiva(texto: str, usar_visao: bool = False) -> dict:
             "categoria": "documento_estruturado",
             "exige_raciocinio_forte": True,
             "preferir_visao": False,
+            "enable_thinking": deve_ativar_thinking(t, usar_visao=usar_visao, origem_voz=origem_voz, hud_flutuante=hud_flutuante, categoria="documento_estruturado"),
             "max_tokens": 4096,
             "diretriz": (
                 "[ESTRATÉGIA COGNITIVA — DOCUMENTO COMPLETO]: "
                 "Entregue conteúdo extenso, organizado e sem abreviações antes de gerar o arquivo final."
             ),
         }
-    if _RE_CODIGO.search(t):
+    if _RE_CODIGO.search(t) or _RE_THINKING_PROFUNDO.search(t):
+        pensar = deve_ativar_thinking(t, usar_visao=usar_visao, origem_voz=origem_voz, hud_flutuante=hud_flutuante, categoria="codigo_engenharia")
         return {
             "categoria": "codigo_engenharia",
             "exige_raciocinio_forte": True,
             "preferir_visao": False,
+            "enable_thinking": pensar,
             "max_tokens": 3000,
             "diretriz": (
                 "[ESTRATÉGIA COGNITIVA — ENGENHARIA & CRIAÇÃO REAL]: "
-                "Crie os arquivos completos diretamente no disco com as ferramentas. Nunca devolva código incompleto para o usuário colar sozinho."
+                "Crie os arquivos completos diretamente no disco com as ferramentas ou delegue projetos multi-arquivo para 'delegar_opencode'. "
+                "Nunca devolva código incompleto para o usuário colar sozinho."
             ),
         }
     if _RE_PESQUISA.search(t):
@@ -160,6 +197,7 @@ def analisar_intencao_cognitiva(texto: str, usar_visao: bool = False) -> dict:
             "categoria": "pesquisa_analise",
             "exige_raciocinio_forte": True,
             "preferir_visao": False,
+            "enable_thinking": False,
             "max_tokens": 1800,
             "diretriz": (
                 "[ESTRATÉGIA COGNITIVA — PESQUISA PROFUNDA]: "
@@ -170,6 +208,7 @@ def analisar_intencao_cognitiva(texto: str, usar_visao: bool = False) -> dict:
         "categoria": "conversa_parceiro",
         "exige_raciocinio_forte": False,
         "preferir_visao": False,
+        "enable_thinking": False,
         "max_tokens": 1400,
         "diretriz": "",
     }

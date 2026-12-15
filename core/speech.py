@@ -100,6 +100,8 @@ def validar_wav(wav_bytes) -> bool:
 
 
 def limpar(texto):
+    # Garantia absoluta anti-vazamento: remove qualquer bloco <think>...</think> antes da síntese de voz
+    texto = re.sub(r"<think>[\s\S]*?(?:</think>|$)", " ", str(texto or ""), flags=re.I)
     texto = re.sub(r"https?://\S+|\x60{3}.*?\x60{3}", " ", texto, flags=re.S)
     texto = re.sub(r"(?i)\bj\.?a\.?r\.?v\.?i\.?s\.?", "Járvis", texto)
     texto = re.sub(r"(\d)\.(\d)", r"\1,\2", texto)

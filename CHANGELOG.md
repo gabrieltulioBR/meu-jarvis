@@ -4,6 +4,23 @@ Todas as evoluções relevantes do projeto `meu-jarvis` documentadas por marco d
 
 ---
 
+## [v3.1.0] — 2026-12-15
+### Orquestração Multi-Camada: OpenCode CLI, OpenRouter `:free` Dinâmico & `enable_thinking` Adaptativo
+
+#### Adicionado
+- **Delegação Segura para OpenCode (`core/coder_agent.py` · `delegar_opencode`):** resolve o binário via `shutil.which` (compatível com shim `.cmd` no Windows sem `shell=True`), bloqueia pastas de sistema e caminhos fora das áreas permitidas (`validar_pasta_opencode`), impõe timeout máximo de `150 s`, limpa códigos ANSI/segredos e limita o retorno enviado ao `Cerebro` (`<= 2.400 chars`).
+- **Descoberta Dinâmica de Modelos `:free` no OpenRouter (`core/brain_pool.py`):** `descobrir_modelos_openrouter_free()` filtra explicitamente modelos de custo zero (`pricing.prompt == "0"` e `pricing.completion == "0"`), prioriza modelos com suporte a `tools` e maior contexto, e mantém cache leve em memória + disco (`logs/openrouter_free_cache.json`) com TTL de **15 minutos**.
+- **Placar de Saúde por Modelo (`registrar_saude_modelo` / `ordenar_candidatos_por_saude`):** rankeia pares `(provedor, modelo)` na onda de reserva combinando taxa de sucesso (Laplace), latência EMA e cooldown ativo.
+
+#### Melhorado
+- **Cooldown Rápido em `429` / `402` / `404` (`main.py`):** tratamento dedicado de `HTTP 402` (Payment Required) e cooldown rápido no OpenRouter (`<= 25 s` em `429`, `60 s` em `402`) para failover instantâneo para NVIDIA, Groq ou Ollama local.
+- **Controle Adaptativo de `enable_thinking` (`core/cognitive_engine.py` · `main.py` · `core/speech.py`):** padrão `False` em voz (`origem_voz=True`), HUD flutuante (`hud_flutuante=True`) e ações rápidas de tela, ativando `True` somente em tarefas explícitas de arquitetura, planejamento ou depuração complexa no Studio, com remoção obrigatória de `<think>...</think>` também antes da síntese de voz (`core/speech.py::limpar`).
+
+#### Validado
+- **59/59 testes unitários e de integração** passando + `teste-janela.py` (`WebView2 OK`).
+
+---
+
 ## [v3.0.0] — 2026-12-15
 ### Arquitetura Cognitiva, Áudio Neural & Redesign Slim Glass
 

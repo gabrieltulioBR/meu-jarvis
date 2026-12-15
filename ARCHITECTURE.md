@@ -1,4 +1,4 @@
-# Arquitetura — meu-jarvis (v3.0)
+# Arquitetura — meu-jarvis (v3.1)
 
 Assistente pessoal autônomo para **Windows 11** (Orquestrador `.venv` Python 3.15 + Worker de Inferência `.piper` Python 3.12, orçamento estrito de **8 GB RAM**), estruturado em camadas desacopladas com **Visão Raio-X**, **Pool Cognitivo Multi-LLM + Ollama nativo**, **STT neural NVIDIA Parakeet TDT v3 (`~250 ms`)**, **VoiceStudio MCP blindado**, **memória determinística SQLite FTS5**, **biometria sob demanda** e **caixa-preta de logs**.
 
@@ -8,8 +8,8 @@ Assistente pessoal autônomo para **Windows 11** (Orquestrador `.venv` Python 3.
 meu-jarvis/
 ├── main.py                      # Cerebro (Fast/Smart Multi-LLM, UFO² multi-ação, handoff mid-turn), JarvisAPI
 ├── core/
-│   ├── brain_pool.py            # Pool multi-provedor, cliente nativo Ollama (/api/chat, think=False), gestão RAM /api/ps
-│   ├── cognitive_engine.py      # Classificação de intenção e memória de experiência FTS5 auto-evolutiva
+│   ├── brain_pool.py            # Pool multi-provedor, OpenRouter :free dinâmico (custo zero, TTL 15 min), placar de saúde, cliente nativo Ollama (/api/chat)
+│   ├── cognitive_engine.py      # Classificação de intenção, enable_thinking adaptativo (NeMo) e memória de experiência FTS5
 │   ├── ai_worker.py             # Cliente JSON-RPC persistente (reconexão automática) para o worker Python 3.12
 │   ├── ai_worker_server.py      # Worker .piper 3.12: Parakeet TDT v3, Faster-Whisper, RapidOCR, Kokoro, Silero VAD, CAM++, YuNet/SFace (auto-unload 60 s)
 │   ├── connectivity.py          # Monitor em cache online/offline com failover instantâneo
@@ -36,7 +36,7 @@ meu-jarvis/
 │   ├── mcp_client.py            # Cliente MCP (stdio / Streamable HTTP) 100% lazy (0 MB quando desativado)
 │   ├── remote_bridge.py         # Painel remoto HTTP/MJPEG protegido por Bearer Token (LAN / Tailscale)
 │   ├── plugins.py               # Catálogo de plugins, integrações e servidores MCP
-│   ├── coder_agent.py           # Mapeamento e validação automática de projetos de código
+│   ├── coder_agent.py           # Mapeamento, validação automática de código e delegação segura ao OpenCode CLI (delegar_opencode, shell=False, <=150s)
 │   ├── task_runner.py           # Fila de tarefas multitarefa em segundo plano
 │   ├── icon_gen.py              # Gerador do ícone Orb multi-resolução (ui/jarvis_icon.ico)
 │   └── tools/
@@ -49,7 +49,7 @@ meu-jarvis/
 │       └── network_remote.py    # Scanner Wi-Fi/LAN, Wake-on-LAN e SSH remoto
 ├── ui/                          # Frontend Slim Glass WebView2 (studio.html/css/js, index.html/style.css/app.js, orb.js)
 ├── docs/images/                 # Banner hero e capturas reais das interfaces
-└── tests/test_jarvis.py         # Suíte com 58 testes unitários e de integração
+└── tests/test_jarvis.py         # Suíte com 59 testes unitários e de integração
 ```
 
 ## 2. Contrato Estruturado de Ferramentas

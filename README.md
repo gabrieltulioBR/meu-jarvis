@@ -6,9 +6,9 @@
 
 [![Python 3.15 + 3.12](https://img.shields.io/badge/Python-3.15%20%2B%203.12%20Worker-3776AB?style=flat-square&logo=python&logoColor=white)](ARCHITECTURE.md)
 [![Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D6?style=flat-square&logo=windows11&logoColor=white)](#instalação-e-execução)
-[![Tests 58/58](https://img.shields.io/badge/Tests-58%2F58%20Passing-22C55E?style=flat-square&logo=pytest&logoColor=white)](#validação-e-testes)
+[![Tests 59/59](https://img.shields.io/badge/Tests-59%2F59%20Passing-22C55E?style=flat-square&logo=pytest&logoColor=white)](#validação-e-testes)
 [![RAM Budget 8GB](https://img.shields.io/badge/RAM%20Budget-8%20GB%20Optimized-8B5CF6?style=flat-square)](#orçamento-de-memória-8-gb-ram)
-[![Version v3.0.0](https://img.shields.io/badge/Release-v3.0.0-22D3EE?style=flat-square)](CHANGELOG.md)
+[![Version v3.1.0](https://img.shields.io/badge/Release-v3.1.0-22D3EE?style=flat-square)](CHANGELOG.md)
 
 **Agente desktop multimodal em tempo real para Windows 11**, com **Visão Raio-X** (enxerga através do próprio HUD via `WDA_EXCLUDEFROMCAPTURE`), **roteamento inteligente Multi-LLM + Ollama nativo offline**, **transcrição neural em ~250 ms (`NVIDIA Parakeet TDT 0.6B v3 INT8`)**, **voz de estúdio via VoiceStudio MCP com fallback zero-silêncio**, **biometria vocal & facial** e **interface Slim Glass em 2 modos (Studio + Barra Flutuante)**.
 
@@ -40,10 +40,11 @@ Ao minimizar o Studio (ou via `Alt+Espaço`), o J.A.R.V.I.S. transita suavemente
 ## Principais Recursos
 
 ### Cérebro Multi-LLM + Ollama Nativo Offline (`core/brain_pool.py` · `main.py`)
-- **Roteamento Fast vs. Smart automático:**
-  - Conversas rápidas usam `NVIDIA Nemotron 3.5 Lightning 30B` (~375 ms) com economia de **~75% de tokens** via Tool Search dinâmico.
-  - Visão de tela, análise, código, WhatsApp e documentos longos acionam `NVIDIA Nemotron 3.5 Super VL 120B` (~600–950 ms).
-  - Pool agnóstico com rotação multi-chave e fallback instantâneo entre **NVIDIA NIM**, **Groq**, **Google AI Studio (Gemini)**, **GitHub Models**, **Cerebras**, **SambaNova**, **OpenRouter**, **Mistral**, **xAI Grok**, **OpenAI** e **Ollama local**.
+- **Roteamento Fast vs. Smart + `enable_thinking` adaptativo:**
+  - Conversas rápidas, voz e HUD flutuante usam `NVIDIA Nemotron 3.5 Lightning 30B` (~375 ms) com `enable_thinking=False` e economia de **~75% de tokens** via Tool Search dinâmico.
+  - Visão de tela, análise, código, WhatsApp e documentos longos acionam `NVIDIA Nemotron 3.5 Super VL 120B` (~600–950 ms), ativando `enable_thinking=True` apenas em tarefas explícitas de arquitetura, planejamento ou depuração complexa no Studio (com remoção obrigatória de `<think>` antes da fala).
+  - Pool agnóstico com **placar de saúde por modelo**, **descoberta dinâmica `:free` no OpenRouter** (`prompt == "0"` e `completion == "0"`, cache 15 min) e cooldown rápido em `429`/`402`/`404` entre **NVIDIA NIM**, **Groq**, **Google AI Studio (Gemini)**, **GitHub Models**, **OpenRouter**, **Cerebras**, **SambaNova**, **Mistral**, **xAI Grok**, **OpenAI** e **Ollama local**.
+- **Delegação de Engenharia ao OpenCode CLI (`core/coder_agent.py`):** tarefas multi-arquivo, refatorações pesadas ou depuração em repositórios podem ser delegadas sob demanda via `delegar_opencode(tarefa, pasta)` (`shell=False`, validação de pastas permitidas, timeout `<= 150 s` e retorno compacto sanitizado).
 - **Modo 100% Offline via Ollama nativo (`/api/chat`):**
   - Chamada direta ao `/api/chat` com `think=False` (corrige travamento do Qwen3 em `/v1`), prompt compacto (`~900 chars`), `num_ctx=4096`, `keep_alive="90s"` e **tool-calling nativo** (~1,8 s em CPU com `qwen3:1.7b`).
   - Priorização automática do modelo já quente na RAM (`/api/ps`) e descarga segura de memória ao encerrar.
@@ -151,7 +152,7 @@ Antes de qualquer alteração ou release, execute a suíte completa de verifica�
 node --check ui\app.js
 node --check ui\studio.js
 
-# Suíte de 58 testes unitários e de integração
+# Suíte de 59 testes unitários e de integração
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # Smoke test da janela WebView2 + recorte WinForms
@@ -169,4 +170,4 @@ node --check ui\studio.js
 
 ## Versões e Roadmap
 
-Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico completo das versões (`v1.0.0` → `v3.0.0`).
+Consulte o [CHANGELOG.md](CHANGELOG.md) para o histórico completo das versões (`v1.0.0` → `v3.1.0`).

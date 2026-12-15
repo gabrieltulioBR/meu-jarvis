@@ -22,10 +22,13 @@ from core.brain_pool import (
     chamar_ollama_nativo,
     descarregar_ollama_ram,
     descobrir_modelos_ollama,
+    descobrir_modelos_openrouter_free,
     extrair_chaves_provedor,
     extrair_tool_call_texto,
     limpar_pensamento_interno,
     montar_mensagens_ollama_compactas,
+    ordenar_candidatos_por_saude,
+    registrar_saude_modelo,
     resumir_saude_pool,
     salvar_chave_provedor_env,
 )
@@ -329,8 +332,12 @@ class Cerebro:
 
     def _modelos_secundarios_provedor(self, nome, principal, usar_visao=False):
         meta = self._PROVEDORES_PADRAO.get(nome) or {}
-        lista = meta.get("modelos_visao") if usar_visao else meta.get("modelos_chat")
-        return [m for m in (lista or ()) if m and m != principal]
+        lista = list(meta.get("modelos_visao") if usar_visao else meta.get("modelos_chat") or ())
+        if nome == "OpenRouter" and self.provedor_configurado("OpenRouter"):
+            for m_free in descobrir_modelos_openrouter_free(usar_visao=usar_visao):
+                if m_free and m_free not in lista:
+                    lista.append(m_free)
+        return [m for m in lista if m and m != principal]
 
     def _escolher_fila(self, texto, usar_visao=False, pedido_doc=False):
         """Monta fila multi-provedor e multi-modelo em 3 ondas (Primários -> Reservas multi-modelo -> Ollama local dinâmico)."""
@@ -417,7 +424,7 @@ class Cerebro:
             else:
                 onda1 = [p for p in onda1 if p[0] == pref] + [p for p in onda1 if p[0] != pref]
 
-        # Onda 2: modelos alternativos dos mesmos provedores (rotação multi-modelo sem perder o cérebro)
+        # Onda 2: modelos alternativos ranqueados pelo placar de saúde (sucesso + latência EMA)
         onda2 = []
         vistos = set(onda1)
         for prov, mod_p in onda1:
@@ -426,6 +433,7 @@ class Cerebro:
                 if par not in vistos:
                     vistos.add(par)
                     onda2.append(par)
+        onda2 = ordenar_candidatos_por_saude(onda2)
 
         # Onda 3: modelos locais descobertos dinamicamente no Ollama (priorizando quente na RAM e leves <= 2B)
         ollama_url, _, _ = self._config_provedor("Ollama")
@@ -468,6 +476,13 @@ class Cerebro:
         return "401" in txt or "403" in txt or "invalid api key" in txt or "unauthorized" in txt
 
     @staticmethod
+    def _eh_erro_pagamento(exc):
+        if getattr(exc, "status_code", None) == 402:
+            return True
+        txt = str(exc or "").lower()
+        return "402" in txt or "payment required" in txt or "insufficient credits" in txt
+
+    @staticmethod
     def _eh_erro_modelo(exc):
         if getattr(exc, "status_code", None) in (404, 410):
             return True
@@ -475,26 +490,46 @@ class Cerebro:
         return "404" in txt or "410" in txt or "model not found" in txt or "does not exist" in txt or "decommissioned" in txt
 
     def _registrar_erro_provedor(self, nome, exc, modelo=None):
-        """Aplica cooldown inteligente (404 só no modelo, 429 com rotação de chave/backoff, 401/403 longo, rede curto)."""
+        """Aplica cooldown inteligente (404/410 só no modelo, 402/429 rápido no OpenRouter ou backoff/rotação, 401/403 longo)."""
         agora = time.monotonic()
         if modelo and self._eh_erro_modelo(exc):
-            self._aguardar_modelo[(nome, modelo)] = agora + 240.0
-            return 240.0
+            atraso_mod = 180.0 if nome == "OpenRouter" else 240.0
+            self._aguardar_modelo[(nome, modelo)] = agora + atraso_mod
+            registrar_saude_modelo(nome, modelo, ok=False, cooldown_s=atraso_mod)
+            return atraso_mod
+        if self._eh_erro_pagamento(exc):
+            if self._rotacionar_chave_provedor(nome):
+                return 0.0
+            atraso = 60.0 if nome == "OpenRouter" else 120.0
+            if modelo:
+                self._aguardar_modelo[(nome, modelo)] = agora + atraso
+                registrar_saude_modelo(nome, modelo, ok=False, cooldown_s=atraso)
+            self.aguardar[nome] = agora + atraso
+            return atraso
         if self._eh_erro_429(exc):
             if self._rotacionar_chave_provedor(nome):
                 return 0.0
             n = self._falhas_429.get(nome, 0) + 1
             self._falhas_429[nome] = n
-            base = min(240.0, (2 ** min(n - 1, 3)) * 45.0)
-            atraso = base + random.uniform(1.0, 5.0)
+            if nome == "OpenRouter":
+                # Cooldown rápido no OpenRouter para não atrasar failover para NVIDIA/Groq/Ollama
+                atraso = min(90.0, 20.0 * n) + random.uniform(0.5, 2.5)
+            else:
+                base = min(240.0, (2 ** min(n - 1, 3)) * 45.0)
+                atraso = base + random.uniform(1.0, 5.0)
             if modelo:
                 self._aguardar_modelo[(nome, modelo)] = agora + atraso
+                registrar_saude_modelo(nome, modelo, ok=False, cooldown_s=atraso)
         elif self._eh_erro_auth(exc):
             if self._rotacionar_chave_provedor(nome):
                 return 0.0
             atraso = 300.0
+            if modelo:
+                registrar_saude_modelo(nome, modelo, ok=False, cooldown_s=atraso)
         else:
             atraso = 15.0
+            if modelo:
+                registrar_saude_modelo(nome, modelo, ok=False, cooldown_s=atraso)
         self.aguardar[nome] = agora + atraso
         return atraso
 
@@ -503,6 +538,7 @@ class Cerebro:
         self.aguardar.pop(nome, None)
         if modelo:
             self._aguardar_modelo.pop((nome, modelo), None)
+            registrar_saude_modelo(nome, modelo, ok=True, latencia_ms=latencia_ms)
         if latencia_ms is not None and latencia_ms > 0:
             ant = self._latencia_ms.get(nome)
             self._latencia_ms[nome] = float(latencia_ms) if ant is None else (ant * 0.65 + float(latencia_ms) * 0.35)
@@ -645,7 +681,17 @@ class Cerebro:
             return False
         return bool(_PADRAO_INTENCAO_INTERNET.search(norm))
 
-    def responder(self, texto, executar, cancel_evt=None, imagem_usuario_b64=None, contexto_skydive=None, on_progresso=None):
+    def responder(
+        self,
+        texto,
+        executar,
+        cancel_evt=None,
+        imagem_usuario_b64=None,
+        contexto_skydive=None,
+        on_progresso=None,
+        origem_voz=False,
+        hud_flutuante=False,
+    ):
         def _prog(msg_p: str):
             if on_progresso:
                 try:
@@ -672,7 +718,12 @@ class Cerebro:
             if local:
                 return local, "PC"
         pedido_doc = self._eh_pedido_documento(texto)
-        plano_cog = analisar_intencao_cognitiva(texto, usar_visao=bool(imagem_usuario_b64 or (isinstance(contexto_skydive, dict) and contexto_skydive.get("ativo"))))
+        plano_cog = analisar_intencao_cognitiva(
+            texto,
+            usar_visao=bool(imagem_usuario_b64 or (isinstance(contexto_skydive, dict) and contexto_skydive.get("ativo"))),
+            origem_voz=bool(origem_voz),
+            hud_flutuante=bool(hud_flutuante),
+        )
         sys_prompt = prompt(consulta=texto)
         if plano_cog.get("diretriz"):
             sys_prompt += "\n" + plano_cog["diretriz"]
@@ -918,7 +969,9 @@ class Cerebro:
                         max_tokens=max_tokens_inicial if passo == 1 else 900,
                     )
                     if nome == "NVIDIA" and any(k in str(modelo_passo).lower() for k in ("nemotron", "qwen", "glm")):
-                        args["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+                        # NeMo-Agent-Toolkit: thinking=False em voz/HUD/tela rápida; True só em arquitetura/planejamento/depuração complexa no passo 1
+                        ativar_think = bool(plano_cog.get("enable_thinking", False)) and (passo == 1) and (not usar_visao)
+                        args["extra_body"] = {"chat_template_kwargs": {"enable_thinking": ativar_think}}
                     elif nome == "Groq" and "gpt-oss" in str(modelo_passo).lower():
                         # Evita que gpt-oss queime max_tokens inteiro em raciocínio oculto e retorne content=""
                         args["extra_body"] = {"reasoning_effort": "low"}
@@ -1639,7 +1692,7 @@ class JarvisAPI:
                 self._js("aviso", "Ditado colado no cursor")
             return
         self._js("expandir")
-        threading.Thread(target=self.enviar_comando, args=(texto,), daemon=True).start()
+        threading.Thread(target=self.enviar_comando, args=(texto,), kwargs={"origem_voz": True}, daemon=True).start()
 
     def registrar_erro_js(self, origem="ui", mensagem="", arquivo="", linha=None, stack=""):
         """Recebe erros JS/WebView2 automaticamente do frontend e grava em logs/erros.log."""
@@ -2353,7 +2406,7 @@ class JarvisAPI:
     def parar(self):
         self._voice.parar_audio()
 
-    def enviar_comando(self, texto, chat_id=None, imagem_b64=None):
+    def enviar_comando(self, texto, chat_id=None, imagem_b64=None, origem_voz=False):
         texto = str(texto or "").strip()[:3000]
         img_str = str(imagem_b64 or "").strip()
         if not texto and not img_str:
@@ -2414,6 +2467,8 @@ class JarvisAPI:
                     imagem_usuario_b64=img_str or None,
                     contexto_skydive=ctx_sky,
                     on_progresso=lambda m: (self._js("progressoAcao", m), self._js("aviso", m)),
+                    origem_voz=bool(origem_voz),
+                    hud_flutuante=bool((not self._modo_app_principal) or self._flutuante_visivel),
                 )
             if not self._voice.turno_ativo(turno_id) or origem == "Cancelado":
                 return False

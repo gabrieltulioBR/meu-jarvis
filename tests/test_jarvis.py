@@ -3356,6 +3356,137 @@ class Teste(unittest.TestCase):
         finally:
             srv._stop.set()
 
+    def test_v3_1_opencode_openrouter_free_health_e_thinking_adaptativo(self):
+        import subprocess
+        import core.brain_pool as bp
+        import core.coder_agent as ca
+        from core.cognitive_engine import analisar_intencao_cognitiva, deve_ativar_thinking
+        from core.speech import limpar as limpar_tts
+        from core.tools import executar_ferramenta_estruturada, selecionar_ferramentas_para_texto
+
+        # 1) delegar_opencode: bloqueia pastas de sistema, usa shutil.which sem shell=True, trunca retorno e sanitiza segredos
+        r_win = ca.delegar_opencode("Refatorar módulo", pasta=r"C:\Windows")
+        self.assertFalse(r_win["ok"])
+        self.assertIn("bloqueado", r_win["mensagem"].lower())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            chamada = {}
+
+            def fake_run(cmd, **kwargs):
+                chamada["cmd"] = cmd
+                chamada["kwargs"] = kwargs
+                return NS(
+                    returncode=0,
+                    stdout="\x1b[32mAlterado com sucesso\x1b[0m token gsk_segredo_super_oculto_99999 " + ("A" * 4000),
+                    stderr="",
+                )
+
+            with patch("core.coder_agent.localizar_binario_opencode", return_value=r"C:\npm\opencode.cmd"), \
+                 patch("subprocess.run", side_effect=fake_run):
+                r_ok = ca.delegar_opencode("Refatore o roteador", pasta=tmp, timeout_s=999)
+            self.assertTrue(r_ok["ok"])
+            self.assertIs(chamada["kwargs"]["shell"], False)
+            self.assertEqual(chamada["kwargs"]["timeout"], 150)  # teto estrito de 150s
+            self.assertEqual(chamada["cmd"][:3], [r"C:\npm\opencode.cmd", "run", "--archived"])
+            self.assertNotIn("gsk_segredo_super_oculto_99999", r_ok["mensagem"])
+            self.assertNotIn("\x1b[32m", r_ok["mensagem"])
+            self.assertLessEqual(len(r_ok["mensagem"]), 2600)
+
+            # Timeout tratado sem travar
+            with patch("core.coder_agent.localizar_binario_opencode", return_value=r"C:\npm\opencode.cmd"), \
+                 patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="opencode", timeout=150, output="parcial")):
+                r_to = ca.delegar_opencode("Tarefa lenta", pasta=tmp, timeout_s=150)
+            self.assertFalse(r_to["ok"])
+            self.assertTrue(r_to.get("timeout"))
+
+        # Tool Search seleciona delegar_opencode + dispatcher estruturado funciona
+        nomes_oc = {t["function"]["name"] for t in selecionar_ferramentas_para_texto("Use o opencode para refatorar a arquitetura")}
+        self.assertIn("delegar_opencode", nomes_oc)
+        with patch("core.coder_agent.delegar_opencode", return_value={"ok": True, "mensagem": "[OpenCode] Concluído."}):
+            res_disp = executar_ferramenta_estruturada("delegar_opencode", {"tarefa": "Refatorar módulo X", "pasta": "."})
+        self.assertTrue(res_disp["ok"])
+
+        # 2) OpenRouter :free exige explicitamente prompt=="0" e completion=="0" + cache disco 15 min + placar de saúde + 402/429 rápido
+        fake_or = {
+            "data": [
+                {"id": "vendor/pago:free", "pricing": {"prompt": "0.0001", "completion": "0"}, "supported_parameters": ["tools"], "context_length": 128000},
+                {"id": "vendor/gratis-sem-tools:free", "pricing": {"prompt": "0", "completion": "0"}, "supported_parameters": [], "context_length": 32000},
+                {"id": "vendor/gratis-com-tools:free", "pricing": {"prompt": "0", "completion": "0"}, "supported_parameters": ["tools"], "context_length": 131072, "architecture": {"input_modalities": ["text", "image"]}},
+            ]
+        }
+
+        class _ORResp:
+            def __init__(self, b):
+                self._b = b
+            def read(self):
+                return self._b
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp_or:
+            cache_f = Path(tmp_or) / "or_cache.json"
+            bp._OPENROUTER_FREE_MEM.update({"ts": 0.0, "chat": [], "visao": []})
+            with patch("urllib.request.urlopen", return_value=_ORResp(json.dumps(fake_or).encode("utf-8"))) as m_or:
+                mods_chat = bp.descobrir_modelos_openrouter_free(usar_visao=False, ttl_s=900.0, cache_path=cache_f)
+                self.assertEqual(mods_chat[0], "vendor/gratis-com-tools:free")
+                self.assertNotIn("vendor/pago:free", mods_chat)
+                self.assertTrue(cache_f.is_file())
+                # Segunda chamada com memória zerada lê do disco sem rede (TTL 15 min)
+                bp._OPENROUTER_FREE_MEM.update({"ts": 0.0, "chat": [], "visao": []})
+                mods_vis = bp.descobrir_modelos_openrouter_free(usar_visao=True, ttl_s=900.0, cache_path=cache_f)
+                self.assertEqual(mods_vis, ["vendor/gratis-com-tools:free"])
+                self.assertEqual(m_or.call_count, 1)
+
+        bp._MODEL_HEALTH.clear()
+        bp.registrar_saude_modelo("OpenRouter", "ruim:free", ok=False, cooldown_s=60.0)
+        bp.registrar_saude_modelo("OpenRouter", "bom:free", ok=True, latencia_ms=420.0)
+        ord_h = bp.ordenar_candidatos_por_saude([("OpenRouter", "ruim:free"), ("OpenRouter", "bom:free")])
+        self.assertEqual(ord_h[0], ("OpenRouter", "bom:free"))
+
+        cb_or = Cerebro()
+        atraso_402 = cb_or._registrar_erro_provedor("OpenRouter", RuntimeError("Error code: 402 - Payment Required"), modelo="m:free")
+        self.assertLessEqual(atraso_402, 60.0)
+        atraso_429 = cb_or._registrar_erro_provedor("OpenRouter", RuntimeError("Error code: 429 - Rate limit"), modelo="m2:free")
+        self.assertLessEqual(atraso_429, 25.0)
+
+        # 3) enable_thinking adaptativo: False em voz/HUD/tela rápida; True apenas em arquitetura/planejamento/depuração complexa
+        self.assertFalse(deve_ativar_thinking("Oi, tudo bem?"))
+        self.assertFalse(deve_ativar_thinking("Planeje a arquitetura do roteador", origem_voz=True))
+        self.assertFalse(deve_ativar_thinking("Planeje a arquitetura do roteador", hud_flutuante=True))
+        self.assertFalse(deve_ativar_thinking("Olhe na tela e planeje a arquitetura", usar_visao=True))
+        self.assertTrue(deve_ativar_thinking("Planeje a arquitetura e depure a causa raiz do roteador"))
+        self.assertTrue(analisar_intencao_cognitiva("Planeje a arquitetura do sistema", origem_voz=False, hud_flutuante=False)["enable_thinking"])
+        self.assertFalse(analisar_intencao_cognitiva("Planeje a arquitetura do sistema", origem_voz=True, hud_flutuante=False)["enable_thinking"])
+
+        # Cerebro envia enable_thinking=True na NVIDIA só em arquitetura no Studio e False por voz
+        capturados_nv = []
+
+        def fake_nv_create(**kwargs):
+            capturados_nv.append(kwargs.get("extra_body"))
+            return NS(choices=[NS(message=NS(content="<think>raciocínio oculto</think>Plano arquitetural pronto.", tool_calls=None))])
+
+        c_nv = Mock()
+        c_nv.chat.completions.create.side_effect = fake_nv_create
+        cb_th = Cerebro(provedor_preferido="NVIDIA")
+        cb_th.cliente = Mock(side_effect=lambda n: c_nv if n == "NVIDIA" else None)
+        with patch("main.prompt", return_value="Sou o J.A.R.V.I.S."), \
+             patch("main.esta_online", return_value=True), \
+             patch("main.resumo_ambiente_leve", return_value={"resumo": ""}), \
+             patch.object(cb_th, "provedor_configurado", side_effect=lambda n: n == "NVIDIA"):
+            r_arq, _ = cb_th.responder("Planeje a arquitetura e faça o diagnóstico profundo do roteador", Mock(), origem_voz=False, hud_flutuante=False)
+            r_voz, _ = cb_th.responder("Planeje a arquitetura e faça o diagnóstico profundo do roteador", Mock(), origem_voz=True, hud_flutuante=False)
+        self.assertEqual(r_arq, "Plano arquitetural pronto.")
+        self.assertEqual(capturados_nv[0], {"chat_template_kwargs": {"enable_thinking": True}})
+        self.assertEqual(capturados_nv[1], {"chat_template_kwargs": {"enable_thinking": False}})
+
+        # Síntese de voz nunca pronuncia blocos <think>...</think>
+        self.assertEqual(limpar_tts("<think>pensamento secreto</think>Olá senhor."), "Olá senhor.")
+        self.assertEqual(limpar_tts("Antes <think>cortado sem fechar"), "Antes")
+        bp._MODEL_HEALTH.clear()
+        bp._OPENROUTER_FREE_MEM.update({"ts": 0.0, "chat": [], "visao": []})
+
 
 
 

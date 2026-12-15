@@ -494,6 +494,161 @@ def salvar_chave_provedor_env(provedor: str, chave: str, env_path=None) -> dict:
     return {"ok": True, "provedor": nome, "mensagem": f"Acesso configurado no pool cognitivo ({nome})."}
 
 
+_OPENROUTER_FREE_CACHE_PATH = ROOT / "logs" / "openrouter_free_cache.json"
+_OPENROUTER_FREE_MEM: dict = {"ts": 0.0, "chat": [], "visao": []}
+_MODEL_HEALTH: dict[tuple[str, str], dict] = {}
+
+
+def _preco_eh_zero(val) -> bool:
+    s = str(val if val is not None else "").strip()
+    if not s:
+        return False
+    try:
+        return float(s) == 0.0
+    except ValueError:
+        return False
+
+
+def _eh_modelo_openrouter_gratuito(item: dict) -> bool:
+    """Confirma explicitamente custo zero (prompt == '0' e completion == '0') em metadados da API OpenRouter."""
+    if not isinstance(item, dict) or not item.get("id"):
+        return False
+    pricing = item.get("pricing")
+    if not isinstance(pricing, dict):
+        return False
+    return _preco_eh_zero(pricing.get("prompt")) and _preco_eh_zero(pricing.get("completion"))
+
+
+def _modelo_openrouter_suporta_visao(item: dict) -> bool:
+    arch = item.get("architecture") if isinstance(item.get("architecture"), dict) else {}
+    in_mods = arch.get("input_modalities") or []
+    if isinstance(in_mods, list) and any(str(m).lower() == "image" for m in in_mods):
+        return True
+    mod_txt = str(arch.get("modality") or "").lower()
+    return "image" in mod_txt
+
+
+def _ler_cache_openrouter_disco(cache_path: Path, ttl_s: float) -> dict | None:
+    try:
+        if not cache_path.is_file():
+            return None
+        dados = json.loads(cache_path.read_text("utf-8"))
+        ts_wall = float(dados.get("saved_at") or 0.0)
+        if (time.time() - ts_wall) < float(ttl_s) and isinstance(dados.get("chat"), list):
+            return dados
+    except Exception:
+        pass
+    return None
+
+
+def _salvar_cache_openrouter_disco(cache_path: Path, chat: list[str], visao: list[str]):
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps({"saved_at": time.time(), "chat": chat, "visao": visao}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def descobrir_modelos_openrouter_free(
+    usar_visao: bool = False,
+    ttl_s: float = 900.0,
+    cache_path: Path | None = None,
+    limite: int = 6,
+) -> list[str]:
+    """Descobre modelos gratuitos reais (prompt=='0' e completion=='0') no OpenRouter com cache leve de 15 min."""
+    agora = time.monotonic()
+    chave_tipo = "visao" if usar_visao else "chat"
+    if _OPENROUTER_FREE_MEM["ts"] > 0.0 and (agora - _OPENROUTER_FREE_MEM["ts"]) < float(ttl_s):
+        return list(_OPENROUTER_FREE_MEM[chave_tipo])[: int(limite)]
+
+    arq_cache = Path(cache_path) if cache_path else _OPENROUTER_FREE_CACHE_PATH
+    disco = _ler_cache_openrouter_disco(arq_cache, ttl_s)
+    if disco is not None:
+        _OPENROUTER_FREE_MEM["ts"] = agora
+        _OPENROUTER_FREE_MEM["chat"] = list(disco.get("chat") or [])
+        _OPENROUTER_FREE_MEM["visao"] = list(disco.get("visao") or [])
+        return list(_OPENROUTER_FREE_MEM[chave_tipo])[: int(limite)]
+
+    padrao_chat = list(PROVEDORES_POOL["OpenRouter"]["modelos_chat"])
+    padrao_vis = list(PROVEDORES_POOL["OpenRouter"]["modelos_visao"])
+    try:
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/models",
+            headers={"User-Agent": "meu-jarvis/3.1", "Accept": "application/json"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        itens = payload.get("data") if isinstance(payload, dict) else []
+        gratuitos = [m for m in (itens or []) if _eh_modelo_openrouter_gratuito(m)]
+
+        def _score_or(m: dict) -> tuple[int, int, str]:
+            params = m.get("supported_parameters") or []
+            tem_tools = 1 if (isinstance(params, list) and "tools" in params) else 0
+            ctx = int(m.get("context_length") or 0)
+            mid = str(m.get("id") or "")
+            return (-tem_tools, -min(ctx, 262144), mid)
+
+        gratuitos.sort(key=_score_or)
+        chat_ids = [str(m["id"]).strip() for m in gratuitos if m.get("id")][: max(6, int(limite))]
+        vis_ids = [str(m["id"]).strip() for m in gratuitos if m.get("id") and _modelo_openrouter_suporta_visao(m)][: max(4, int(limite))]
+        if not chat_ids:
+            chat_ids = padrao_chat
+        if not vis_ids:
+            vis_ids = padrao_vis
+        _OPENROUTER_FREE_MEM.update({"ts": agora, "chat": chat_ids, "visao": vis_ids})
+        _salvar_cache_openrouter_disco(arq_cache, chat_ids, vis_ids)
+        return list(_OPENROUTER_FREE_MEM[chave_tipo])[: int(limite)]
+    except Exception:
+        _OPENROUTER_FREE_MEM.update({"ts": agora, "chat": padrao_chat, "visao": padrao_vis})
+        return list(_OPENROUTER_FREE_MEM[chave_tipo])[: int(limite)]
+
+
+def registrar_saude_modelo(provedor: str, modelo: str, ok: bool, latencia_ms: float | None = None, cooldown_s: float = 0.0):
+    """Atualiza placar de saúde por (provedor, modelo): taxa de sucesso, latência EMA e cooldown."""
+    chave = (str(provedor), str(modelo))
+    st = _MODEL_HEALTH.setdefault(
+        chave,
+        {"ok": 0, "falhas": 0, "lat_ema": None, "cooldown_ate": 0.0},
+    )
+    if ok:
+        st["ok"] += 1
+        st["cooldown_ate"] = 0.0
+        if latencia_ms is not None and latencia_ms > 0:
+            ant = st["lat_ema"]
+            st["lat_ema"] = float(latencia_ms) if ant is None else (ant * 0.65 + float(latencia_ms) * 0.35)
+    else:
+        st["falhas"] += 1
+        if cooldown_s > 0:
+            st["cooldown_ate"] = max(st["cooldown_ate"], time.monotonic() + float(cooldown_s))
+
+
+def pontuacao_saude_modelo(provedor: str, modelo: str) -> float:
+    """Retorna score [0..100] combinando confiabilidade e velocidade real do par (provedor, modelo)."""
+    st = _MODEL_HEALTH.get((str(provedor), str(modelo)))
+    if not st:
+        return 75.0
+    if time.monotonic() < float(st.get("cooldown_ate") or 0.0):
+        return 0.0
+    total = st["ok"] + st["falhas"]
+    taxa = (st["ok"] + 1.0) / (total + 2.0)  # suavização de Laplace
+    lat = st.get("lat_ema")
+    penalidade_lat = 0.0 if lat is None else min(25.0, float(lat) / 400.0)
+    return round(max(1.0, taxa * 100.0 - penalidade_lat), 2)
+
+
+def ordenar_candidatos_por_saude(candidatos: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Ordenação estável que promove modelos saudáveis/rápidos e rebaixa modelos com falhas recentes."""
+    ranqueados = sorted(
+        enumerate(candidatos),
+        key=lambda par: (-pontuacao_saude_modelo(par[1][0], par[1][1]), par[0]),
+    )
+    return [par[1] for par in ranqueados]
+
+
 def resumir_saude_pool(prefs: dict | None = None) -> dict:
     """Resumo compacto e sem segredos da redundância do pool (online + offline Llama)."""
     ativos_online = []
