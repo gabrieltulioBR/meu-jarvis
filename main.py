@@ -2900,7 +2900,8 @@ class JarvisAPI:
         from core.remote_bridge import descobrir_enderecos_remotos
 
         porta = self._remote_bridge.port
-        webbrowser.open(f"http://127.0.0.1:{porta}/qr")
+        # Nonce de uso único: só quem clicou no 📱 consegue abrir a página com o token (anti DNS rebinding).
+        webbrowser.open(f"http://127.0.0.1:{porta}/qr?n={self._remote_bridge.criar_nonce_qr()}")
         ends = descobrir_enderecos_remotos(porta=porta)
         return {"ok": True, "lan": ends.get("lan"), "tailscale": ends.get("tailscale")}
 

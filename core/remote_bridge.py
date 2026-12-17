@@ -401,6 +401,7 @@ class RemoteBridgeServer:
         self._thread = None
         self._lock_cmd = threading.Lock()
         self._falhas: dict[str, list[float]] = {}
+        self._nonces_qr: dict[str, float] = {}
         self._lock_falhas = threading.Lock()
 
     @property
@@ -410,6 +411,22 @@ class RemoteBridgeServer:
     @property
     def ativo(self):
         return self._server is not None
+
+    # --- nonce de uso único para a página /qr (anti DNS rebinding) ---
+    def criar_nonce_qr(self, validade_s: float = 120.0) -> str:
+        n = secrets.token_urlsafe(18)
+        with self._lock_falhas:
+            agora = time.monotonic()
+            self._nonces_qr = {k: v for k, v in getattr(self, "_nonces_qr", {}).items() if v > agora}
+            self._nonces_qr[n] = agora + float(validade_s)
+        return n
+
+    def consumir_nonce_qr(self, nonce: str) -> bool:
+        if not nonce:
+            return False
+        with self._lock_falhas:
+            expira = getattr(self, "_nonces_qr", {}).pop(nonce, None)
+        return expira is not None and expira > time.monotonic()
 
     # --- limite de tentativas (anti força-bruta) ---
     def _bloqueado(self, ip: str) -> bool:
@@ -496,25 +513,34 @@ class RemoteBridgeServer:
                     self._enviar_bytes(200, "text/html; charset=utf-8", PAINEL_HTML.encode("utf-8"))
                     return
 
-                # QR com token: SOMENTE na própria máquina (127.0.0.1), para mostrar na tela do PC.
-                if parsed.path in ("/qr", "/qr.png"):
-                    if not self._eh_loopback():
-                        self._enviar_json(403, {"ok": False, "erro": "QR disponível só no próprio PC."})
+                # QR com token: só no próprio PC E só com nonce de uso único gerado pelo app (botão 📱).
+                # Loopback sozinho não basta: DNS rebinding faria um site malicioso chegar como 127.0.0.1.
+                if parsed.path == "/qr":
+                    host = str(self.headers.get("Host", "")).strip().lower()
+                    host_ok = host in (f"127.0.0.1:{bridge.port}", f"localhost:{bridge.port}")
+                    nonce = (qs.get("n", [""])[0] or "").strip()
+                    if not self._eh_loopback() or not host_ok or not bridge.consumir_nonce_qr(nonce):
+                        self._enviar_json(403, {"ok": False, "erro": "QR disponível só no próprio PC, pelo botão 📱 do Jarvis."})
                         return
                     if not bridge.token:
                         self._enviar_json(503, {"ok": False, "erro": "JARVIS_REMOTE_TOKEN não configurado."})
                         return
                     url_qr = url_painel_com_token(bridge.token, porta=bridge.port)
-                    if parsed.path == "/qr.png":
-                        try:
-                            self._enviar_bytes(200, "image/png", gerar_qr_png(url_qr))
-                        except Exception as exc:
-                            self._enviar_json(500, {"ok": False, "erro": f"Erro ao gerar QR: {type(exc).__name__}"})
+                    try:
+                        import base64
+
+                        png_b64 = base64.b64encode(gerar_qr_png(url_qr)).decode("ascii")
+                    except Exception as exc:
+                        self._enviar_json(500, {"ok": False, "erro": f"Erro ao gerar QR: {type(exc).__name__}"})
                         return
                     ends = descobrir_enderecos_remotos(porta=bridge.port)
                     base = url_qr.split("#", 1)[0]
                     ts = f"<p>Fora de casa (Tailscale): <code>{ends['tailscale']}</code></p>" if ends.get("tailscale") else ""
-                    html = QR_LOCAL_HTML.replace("__URL__", base).replace("__TS__", ts)
+                    html = (
+                        QR_LOCAL_HTML.replace("/qr.png", f"data:image/png;base64,{png_b64}")
+                        .replace("__URL__", base)
+                        .replace("__TS__", ts)
+                    )
                     self._enviar_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
                     return
 

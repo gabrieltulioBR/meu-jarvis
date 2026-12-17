@@ -3828,11 +3828,24 @@ class TesteBootLimpoERemoto(unittest.TestCase):
         porta = bridge.iniciar()
         base = f"http://127.0.0.1:{porta}"
         try:
-            # QR (só loopback) traz o token no fragmento, nunca no caminho
-            with urllib.request.urlopen(f"{base}/qr", timeout=3) as resp:
-                self.assertIn("/qr.png", resp.read().decode("utf-8"))
-            with urllib.request.urlopen(f"{base}/qr.png", timeout=3) as resp:
-                self.assertTrue(resp.read().startswith(b"\x89PNG"))
+            # QR: loopback + Host local + nonce de uso único (anti DNS rebinding)
+            for url_ruim in (f"{base}/qr", f"{base}/qr?n=inventado", f"{base}/qr.png"):
+                with self.assertRaises(urllib.error.HTTPError) as cx:
+                    urllib.request.urlopen(url_ruim, timeout=3)
+                self.assertIn(cx.exception.code, (401, 403))
+                cx.exception.close()
+            n = bridge.criar_nonce_qr()
+            with urllib.request.urlopen(f"{base}/qr?n={n}", timeout=3) as resp:
+                self.assertIn("data:image/png;base64,", resp.read().decode("utf-8"))
+            with self.assertRaises(urllib.error.HTTPError) as cx:  # reuso do nonce
+                urllib.request.urlopen(f"{base}/qr?n={n}", timeout=3)
+            self.assertEqual(cx.exception.code, 403)
+            cx.exception.close()
+            n2 = bridge.criar_nonce_qr()
+            with self.assertRaises(urllib.error.HTTPError) as cx:  # Host forjado (rebinding)
+                urllib.request.urlopen(urllib.request.Request(f"{base}/qr?n={n2}", headers={"Host": f"evil.example:{porta}"}), timeout=3)
+            self.assertEqual(cx.exception.code, 403)
+            cx.exception.close()
             h = {"Authorization": "Bearer tok_rl_123", "Content-Type": "application/json"}
             with patch("core.remote_bridge.resumo_ambiente_leve", return_value={"janela": "X"}):
                 with urllib.request.urlopen(urllib.request.Request(f"{base}/status", headers=h), timeout=3) as resp:
