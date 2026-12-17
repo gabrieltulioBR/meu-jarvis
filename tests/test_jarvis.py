@@ -813,15 +813,28 @@ class Teste(unittest.TestCase):
         mock_ocr.assert_called_once()
         self.assertTrue(any(e["nome"] == "Dayane" and e["tipo"] == "OCRText" for e in insp["elementos"]))
 
-        # 2) Confirma que enviar_whatsapp_inteligente('Diane', 'Oi') encontra 'Dayane' (e não 'Dayane está no grupo'), abre, confirma cabeçalho e envia!
-        with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=True),              patch("core.tools.desktop.inspecionar_janela_ativa", side_effect=[
-                 {"janela": "WhatsApp", "retangulo": [0, 0, 960, 1040], "elementos": ocr_lista},
-                 {"janela": "WhatsApp", "retangulo": [0, 0, 960, 1040], "elementos": ocr_chat_aberto},
-             ]),              patch("core.tools.desktop.verificar_foco_entrada_gui", return_value={"ok": True, "tipo": "DocumentControl", "nome": "", "motivo": ""}),              patch("core.tools.desktop._hash_tela", side_effect=["h_vazio", "h_com_oi"]),              patch("core.tools.desktop.mover_mouse_real") as mock_move,              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyautogui.hotkey") as mock_hotkey,              patch("pyautogui.press") as mock_press,              patch("core.tools.desktop.time.sleep"):
-            res = enviar_whatsapp_inteligente("Diane", "Oi")
+        # 2) Confirma que enviar_whatsapp_inteligente('Diane', 'Oi') NÃO envia para 'Dayane'
+        # (match fonético não é match exato: pede confirmação em vez de fingir que enviou)
+        with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=True),              patch("core.tools.desktop.inspecionar_janela_ativa", return_value={
+                 "janela": "WhatsApp", "retangulo": [0, 0, 960, 1040], "elementos": ocr_lista,
+             }):
+            res_nao_exato = enviar_whatsapp_inteligente("Diane", "Oi")
 
-        self.assertIn("Mensagem enviada para 'Dayane'", res)
-        mock_click.assert_any_call(170, 290)
+        self.assertIn("Confirma que posso enviar para esse contato?", res_nao_exato)
+        self.assertIn("Mensagem não enviada por segurança", res_nao_exato)
+
+    def test_whatsapp_envia_apenas_match_exato_nao_alucina_contato(self):
+        # Match exato no cabeçalho (nome igual): envia de verdade (clique + colar + Enter)
+        ocr_cabecalho_exato = [
+            {"tipo": "OCRText", "nome": "Dayane", "automation_id": "", "x": 520, "y": 95, "bbox": [470, 80, 570, 110]},
+            {"tipo": "OCRText", "nome": "Digite uma mensagem", "automation_id": "", "x": 580, "y": 1005, "bbox": [480, 990, 680, 1020]},
+        ]
+        with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=True),              patch("core.tools.desktop.inspecionar_janela_ativa", return_value={
+                 "janela": "WhatsApp", "retangulo": [0, 0, 960, 1040], "elementos": ocr_cabecalho_exato,
+             }),              patch("core.tools.desktop.verificar_foco_entrada_gui", return_value={"ok": True, "tipo": "DocumentControl", "nome": "", "motivo": ""}),              patch("core.tools.desktop._hash_tela", side_effect=["h_vazio", "h_com_oi"]),              patch("core.tools.desktop.mover_mouse_real"),              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyautogui.hotkey") as mock_hotkey,              patch("pyautogui.press") as mock_press,              patch("core.tools.desktop.time.sleep"):
+            res_exato = enviar_whatsapp_inteligente("Dayane", "Oi")
+
+        self.assertIn("Mensagem enviada para 'Dayane'", res_exato)
         mock_click.assert_any_call(580, 1005)
         mock_copy.assert_called_with("Oi")
         mock_hotkey.assert_any_call("ctrl", "v")
