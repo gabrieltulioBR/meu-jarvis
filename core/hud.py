@@ -10,7 +10,9 @@ WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 
 def excluir_da_captura(hwnd):
-    """Torna o HUD invisível para capturas de tela (mss/print), mantendo-o visível ao usuário."""
+    """Mantida para compatibilidade e testes. NÃO é chamada nas janelas do J.A.R.V.I.S.:
+    WDA_EXCLUDEFROMCAPTURE foi removido para que HUD/Studio apareçam normalmente em
+    prints e gravações de tela (fim da regressão de captura de tela)."""
     if not hwnd:
         return False
     try:
@@ -54,7 +56,8 @@ class JanelaFlutuante:
         self.form.DpiChanged += self._dpi
         self.opacidade_alvo = 1.0 if SystemInformation.HighContrast else 0.88
         hwnd_hud = self.form.Handle.ToInt64()
-        excluir_da_captura(hwnd_hud)
+        # DESATIVADO: janelas do Jarvis devem ficar visíveis em prints/gravações de tela.
+        # excluir_da_captura(hwnd_hud)  # WDA_EXCLUDEFROMCAPTURE removido por regressão de captura de tela
         try:
             from System.Drawing import Icon
             from core.icon_gen import aplicar_icone_janela, gerar_icone_jarvis

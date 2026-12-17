@@ -1,4 +1,6 @@
 """Pacote modular de ferramentas do J.A.R.V.I.S. com contrato estruturado e descoberta compacta."""
+import unicodedata
+
 from core.cloud_memory import reconciliar_memoria_nuvem, sincronizar_memoria_nuvem
 from core.overlay import controle_visual
 from core.tools.desktop import (
@@ -451,11 +453,11 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gerenciar_sistema_arquivos",
-            "description": "Cria pastas/arquivos, lê, lista ou apaga itens.",
+            "description": "Cria pastas/arquivos, lê, lista, edita ou apaga itens.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "operacao": {"type": "string", "enum": ["criar_pasta", "criar_arquivo", "ler_arquivo", "listar_pasta", "apagar"]},
+                    "operacao": {"type": "string", "enum": ["criar_pasta", "criar_arquivo", "editar_arquivo", "ler_arquivo", "listar_pasta", "apagar"]},
                     "local": {"type": "string"},
                     "nome": {"type": "string"},
                     "conteudo": {"type": "string"},
@@ -468,11 +470,34 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "executar_powershell",
-            "description": "Executa comando PowerShell e retorna saída.",
+            "description": "Executa comando PowerShell e retorna stdout, stderr e exit_code. Comandos destrutivos exigem confirmar='SIM'.",
             "parameters": {
                 "type": "object",
-                "properties": {"comando": {"type": "string"}},
+                "properties": {
+                    "comando": {"type": "string"},
+                    "confirmar": {
+                        "type": "string",
+                        "description": "Confirme com 'SIM' para executar comandos destrutivos (ex.: del, rmdir, format, shutdown, remove-item).",
+                    },
+                },
                 "required": ["comando"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "enviar_email",
+            "description": "Envia um e-mail via SMTP (exige EMAIL_SMTP_HOST, EMAIL_SMTP_USER e EMAIL_SMTP_PASS no ambiente).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "destino": {"type": "string"},
+                    "assunto": {"type": "string"},
+                    "corpo": {"type": "string"},
+                    "anexo": {"type": "string"},
+                },
+                "required": ["destino", "assunto", "corpo"],
             },
         },
     },
@@ -1356,6 +1381,8 @@ _GRUPOS_TOOL_SEARCH = (
     (("financa", "finança", "gastei", "gasto", "despesa", "receita", "saldo", "pix", "dinheiro", "crm", "contato", "apelido", "agenda", "compromisso", "reuniao", "reunião", "calendario", "calendário", "ics", "keep", "nota", "post", "legenda", "hashtag", "seo", "auditar site", "acompanhar tela", "observar tela", "pensieve", "o que eu estava vendo", "clipe", "clipes", "zoom", "recordly"), {"gerenciar_financas", "gerenciar_contatos_crm", "gerenciar_agenda", "gerenciar_notas_keep", "gerenciar_posts", "auditar_seo_site", "observar_tela_continuo", "buscar_memoria_visual", "cortar_clipes_video", "gravar_tela_zoom"}),
     (("voz", "rosto", "facial", "seguranca", "segurança", "biometria", "drive", "nuvem", "sincroniz", "skill", "plugin", "plugins", "mcp", "remoto", "tailscale", "conectar", "baixar plugin", "excalidraw"), {"gerenciar_biometria_voz", "protocolo_seguranca_facial", "sincronizar_memoria_nuvem", "gerenciar_skills", "gerenciar_mcp_plugins"}),
     (("traduz", "tradução", "traducao", "ingles", "inglês", "espanhol", "pesquisa profunda", "perplexity", "fontes", "transcrev", "audio", "áudio", "mp3", "wav", "ogg", "opus", "m4a", "ouvir", "escute", "escuta", "video", "vídeo", "mp4", "mkv", "mov", "assistir", "reuniao", "reunião", "podcast", "auditar", "auditoria", "vulnerabilidade", "alternativa", "gratis", "grátis", "open source", "opensource", "gws", "google workspace", "gmail", "agenda", "upscale", "melhorar imagem", "aumentar resolucao", "aumentar resolução", "gravar tela", "grava tela", "gravacao de tela", "gravação de tela", "video da tela", "vídeo da tela", "editar video", "cortar video", "extrair audio", "comprimir video", "reels", "shorts", "ffmpeg"), {"analisar_audio", "analisar_video", "traduzir_texto", "pesquisa_profunda", "transcrever_arquivo_audio", "gerar_podcast_resumo", "auditar_codigo_seguranca", "consultar_alternativa_opensource", "executar_google_workspace_cli", "melhorar_imagem_upscale", "gravar_tela_video", "editar_video_ffmpeg"}),
+    (("e-mail", "email", "e mail", "smtp", "correio eletronico", "correio eletrônico", "mensagem eletronica", "mensagem eletrônica"), {"enviar_email"}),
+    (("clima", "tempo", "previsao", "previsão", "temperatura", "chuva", "graus"), {"pesquisar_web"}),
 )
 
 
@@ -1368,7 +1395,7 @@ _NUCLEO_CHAT_LEVE = {
 
 _VERBOS_ACAO_TOOLS = (
     "abr", "fech", "execut", "rod", "cri", "salv", "apag", "delet", "mov", "copi",
-    "mand", "envi", "clic", "digit", "pesquis", "busc", "procur", "olh", "vej",
+    "mand", "envi", "clic", "digit", "pesquis", "busc", "procur", "olh", "vej", "ve",
     "mostr", "tir", "grav", "toc", "paus", "aument", "diminu", "deslig", "reinici",
     "lembr", "anot", "agend", "lê", "leia", "ler ", "analis", "faz", "faç",
 )
@@ -1377,6 +1404,7 @@ _VERBOS_ACAO_TOOLS = (
 def selecionar_ferramentas_para_texto(texto: str, usar_visao=False) -> list[dict]:
     """Tool Search dinâmico enxuto: envia apenas 4 tools em chat casual (~75% menos tokens) e ativa grupos certos sob demanda."""
     t = str(texto or "").lower()
+    t = unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode("ascii")
     especificas = set()
     if usar_visao:
         especificas.update({"inspecionar_janela_ativa", "dar_zoom_regiao_tela", "verificar_texto_na_tela", "clicar_elemento_id", "interagir_elemento_ui", "apontar_na_tela", "digitar_texto", "pressionar_atalho", "enviar_whatsapp"})
@@ -1648,8 +1676,26 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
             )
             return resposta_estruturada(True, res)
 
+        if nome == "enviar_email":
+            anexo = args.get("anexo", "")
+            if anexo and (".." in str(anexo).split("/") or ".." in str(anexo).split("\\")):
+                return resposta_estruturada(
+                    False,
+                    "Anexo não permitido: caminho contém segmentos '..' (path traversal).",
+                    dados={"configurado": False},
+                )
+            return resposta_estruturada(
+                False,
+                "E-mail não configurado: defina EMAIL_SMTP_HOST, EMAIL_SMTP_USER e EMAIL_SMTP_PASS no ambiente para enviar.",
+                dados={"configurado": False},
+                proximo_passo="Configure as variáveis de ambiente de SMTP e reinicie o J.A.R.V.I.S.",
+            )
+
         if nome == "executar_powershell":
-            return resposta_estruturada(True, executar_powershell(args.get("comando", "")))
+            res = executar_powershell(args.get("comando", ""), confirmar=args.get("confirmar", ""))
+            if isinstance(res, dict) and "ok" in res:
+                return res
+            return resposta_estruturada(True, str(res))
 
         if nome == "analisar_tela_atual":
             dados = analisar_tela_atual(foco=args.get("foco", "tela"))

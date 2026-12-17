@@ -37,6 +37,7 @@ PROVEDORES_POOL = {
     },
     "NVIDIA": {
         "env_key": "NVIDIA_API_KEY",
+        "env_key_alt": "NIM_API_KEY",
         "env_keys": "NVIDIA_API_KEYS",
         "pref_key": "nvidia",
         "env_url": "NVIDIA_BASE_URL",
@@ -179,6 +180,10 @@ def extrair_chaves_provedor(nome: str, prefs: dict | None = None) -> list[str]:
         v_one = os.getenv(meta["env_key"], "").strip()
         if v_one:
             brutos.extend(p.strip() for p in v_one.split(",") if p.strip())
+    if meta.get("env_key_alt"):
+        v_alt = os.getenv(meta["env_key_alt"], "").strip()
+        if v_alt:
+            brutos.extend(p.strip() for p in v_alt.split(",") if p.strip())
     if nome == "GitHubModels":
         v_alt = os.getenv("GITHUB_MODELS_TOKEN", "").strip()
         if v_alt:

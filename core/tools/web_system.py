@@ -266,6 +266,8 @@ def buscar_texto_arquivos(termo, pasta="."):
 
 def gerenciar_sistema_arquivos(operacao, local="desktop", nome="", conteudo=""):
     caminho = resolver_caminho(local, nome)
+    if not _caminho_permitido(caminho):
+        return f"Caminho não permitido (possível traversal via '..'): {caminho}"
     try:
         if operacao == "criar_pasta":
             os.makedirs(caminho, exist_ok=True)
@@ -285,6 +287,11 @@ def gerenciar_sistema_arquivos(operacao, local="desktop", nome="", conteudo=""):
                 subprocess.Popen(["notepad.exe", caminho], shell=False)
                 return f"Arquivo criado e aberto em: {caminho}"
             return f"Arquivo criado com sucesso em: {caminho}"
+        if operacao == "editar_arquivo":
+            os.makedirs(os.path.dirname(caminho), exist_ok=True)
+            with open(caminho, "w", encoding="utf-8") as f:
+                f.write(conteudo or "")
+            return f"Arquivo editado em: {caminho} ({os.path.getsize(caminho)} bytes)"
         if operacao == "ler_arquivo":
             with open(caminho, "r", encoding="utf-8", errors="ignore") as f:
                 return f.read(1500)
@@ -307,15 +314,101 @@ def gerenciar_sistema_arquivos(operacao, local="desktop", nome="", conteudo=""):
         )
 
 
-def executar_powershell(comando):
-    res = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", str(comando or "")],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    return (res.stdout or res.stderr or "Comando executado.").strip()[:800]
+_PADROES_DESTRUTIVOS = re.compile(
+    r"\b(?:del|erase|rmdir|deltree|remove-item|clear-recyclebin|rm\b|ri\b)(?=\s|$)"
+    r"|\b(?:format|shutdown|stop-computer|restart-computer|diskpart|fdisk|bcdedit)\b"
+    r"|\breg\s+delete\b"
+    r"|\bnet\s+stop\b"
+    r"|\bsc\s+(?:stop|delete)\b"
+    r"|\bwsl\s+--uninstall\b",
+    re.I,
+)
+
+
+def _caminho_permitido(caminho: str) -> bool:
+    """Rejeita tentativa de path traversal (segmentos '..') mas permite caminhos absolutos legítimos.
+
+    O J.A.R.V.I.S. opera sem prisão de pastas (o usuário pode editar/ler em qualquer pasta),
+    então não restringimos a raiz; apenas bloqueamos escapes via '..' que são o vetor de traversal.
+    A verificacao e feita nos componentes crus (antes de normpath) para nao deixar o '..' ser
+    dissolvido pela normalizacao.
+    """
+    if not caminho:
+        return False
+    partes = caminho.replace("\\", "/").split("/")
+    return ".." not in partes
+
+
+def _resposta_powershell(ok, resumo, dados=None, proximo_passo=""):
+    """Contrato {ok, resumo, dados, proximo_passo} compatível com resposta_estruturada."""
+    return {
+        "ok": bool(ok),
+        "resumo": str(resumo or "").strip(),
+        "dados": dados if isinstance(dados, dict) else {},
+        "proximo_passo": str(proximo_passo or "").strip(),
+    }
+
+
+def executar_powershell(comando, confirmar=""):
+    """Executa comando PowerShell e retorna stdout, stderr e exit_code separados.
+
+    Comandos destrutivos (del, rmdir, format, shutdown, remove-item e similares)
+    só executam quando confirmar="SIM".
+    """
+    comando = str(comando or "").strip()
+    if not comando:
+        return _resposta_powershell(False, "Informe um comando PowerShell.")
+    if _PADROES_DESTRUTIVOS.search(comando) and str(confirmar or "").strip().upper() != "SIM":
+        return _resposta_powershell(
+            False,
+            f"Comando destrutivo bloqueado (confirmação necessária): {comando[:100]}",
+            dados={
+                "comando": comando,
+                "confirmacao_necessaria": True,
+                "motivo": "comando destrutivo (exclusão, formatação, desligamento ou similar)",
+            },
+            proximo_passo="Repita o comando com confirmar='SIM' para executar, ou ignore para cancelar.",
+        )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", comando],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        stdout = (res.stdout or "").strip()
+        stderr = (res.stderr or "").strip()
+        dados = {"comando": comando, "stdout": stdout, "stderr": stderr, "exit_code": res.returncode}
+        if stdout or stderr:
+            resumo = f"SAÍDA (exit_code={res.returncode}):\nSTDOUT: {stdout[:400]}\nSTDERR: {stderr[:400]}"
+        else:
+            resumo = f"SAÍDA (exit_code={res.returncode}): Comando executado sem saída."
+        return _resposta_powershell(res.returncode == 0, resumo[:800], dados=dados)
+    except subprocess.TimeoutExpired as exc:
+        stdout = (
+            (exc.stdout or b"").decode("utf-8", errors="ignore").strip()
+            if exc.stdout
+            else ""
+        )
+        stderr = (
+            (exc.stderr or b"").decode("utf-8", errors="ignore").strip()
+            if exc.stderr
+            else ""
+        )
+        dados = {
+            "comando": comando,
+            "stdout": stdout,
+            "stderr": stderr,
+            "exit_code": -1,
+            "timeout_expirado": True,
+        }
+        resumo = (stdout or stderr or "Comando excedeu o limite de 15 s e foi interrompido.")[:800]
+        return _resposta_powershell(False, f"TIMEOUT (15s): {resumo}", dados=dados, proximo_passo="")
+    except Exception as exc:
+        return _resposta_powershell(
+            False, f"Falha ao executar PowerShell: {exc}", dados={"comando": comando, "exit_code": None}
+        )
 
 
 def executar_git_gh(comando):

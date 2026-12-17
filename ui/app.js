@@ -5,6 +5,7 @@
   let modoMini = false;
   let micAtivo = false;
   let wakeAtivo = false;
+let wakeMenuAberto = false;
   let estadoAtual = "idle";
   let movimentoAtual = "vivo";
   let chamadaEstado = "idle";
@@ -273,6 +274,54 @@
 
   window.pararFala = async function() { if (api()) await api().parar(); };
   window.fecharApp = async function() { if (api()) await api().fechar(); };
+
+  window.ativarWakeDuplaPalma = async function() {
+    const btn = document.getElementById("btnWake");
+    const menu = document.getElementById("wakeMenu");
+    if (!btn || !menu) return;
+    if (wakeMenuAberto) {
+      menu.hidden = true;
+      wakeMenuAberto = false;
+      return;
+    }
+    const r = btn.getBoundingClientRect();
+    menu.style.left = Math.round(r.left) + "px";
+    menu.style.top = Math.round(r.bottom + 7) + "px";
+    menu.hidden = false;
+    wakeMenuAberto = true;
+    const handler = (e) => {
+      if (!menu.contains(e.target) && e.target !== btn) {
+        menu.hidden = true;
+        wakeMenuAberto = false;
+        document.removeEventListener("click", handler);
+      }
+    };
+    setTimeout(() => document.addEventListener("click", handler), 50);
+  };
+
+  window.wakeAcao = async function(acao) {
+    const menu = document.getElementById("wakeMenu");
+    if (menu) { menu.hidden = true; wakeMenuAberto = false; }
+    if (!api()) return;
+    if (acao === "status") {
+      try {
+        const st = await api().wake_status();
+        const mic = st.mic_ativo ? "mic aberto" : "mic fechado";
+        const pausado = st.pausado ? "pausado" : "escutando";
+        const armado = st.armado ? "armado" : "desligado";
+        const badge = document.getElementById("avisoBadge");
+        if (badge) {
+          badge.textContent = `Wake: ${armado} • ${pausado} • ${mic}`;
+          badge.hidden = false;
+          setTimeout(() => { badge.hidden = true; }, 2500);
+        }
+      } catch (e) { /* status indisponível */ }
+    } else if (acao === "pausar") {
+      try { await api().wake_pausar(); } catch (e) { /* ignorar */ }
+    } else if (acao === "rearmar") {
+      try { await api().wake_rearmar(); } catch (e) { /* ignorar */ }
+    }
+  };
 
   function atualizarRelogioChamada() {
     if (!callLabel) return;

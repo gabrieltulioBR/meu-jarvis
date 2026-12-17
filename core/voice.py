@@ -518,7 +518,7 @@ class VoiceEngine:
     def falar(self, texto, on_done=None, turno_id=None, depois=None):
         if on_done is None and depois is not None:
             on_done = depois
-        if self._pausa_externa.is_set():
+        if self._pausa_externa.is_set() and self.mic_ativo:
             if on_done:
                 on_done()
             return
@@ -648,6 +648,7 @@ class VoiceEngine:
                     model="whisper-large-v3",
                     file=("audio.wav", wav_bytes),
                     timeout=8.0,
+                    language="pt",
                     prompt=PROMPT_STT_BILINGUE,
                     temperature=0.0,
                 )

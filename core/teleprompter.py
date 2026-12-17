@@ -1,22 +1,10 @@
 """Teleprompter flutuante nativo do J.A.R.V.I.S. (inspirado no f/textream).
 
-Abre sob demanda em janela translúcida sempre no topo, invisível em gravações/prints (WDA_EXCLUDEFROMCAPTURE),
+Abre sob demanda em janela translúcida sempre no topo,
 com rolagem suave controlada por teclado (Espaço = pausar, ↑/↓ = velocidade, +/- = fonte, R = topo, Esc = fechar).
 0 dependências extras, 0 MB de RAM quando fechado.
 """
-import ctypes
 import threading
-
-WDA_EXCLUDEFROMCAPTURE = 0x00000011
-
-
-def _ocultar_da_captura_hwnd(hwnd: int):
-    try:
-        if hwnd:
-            ctypes.windll.user32.SetWindowDisplayAffinity(int(hwnd), WDA_EXCLUDEFROMCAPTURE)
-    except Exception:
-        pass
-
 
 def _executar_janela_teleprompter(texto: str, velocidade: float = 1.0, tamanho_fonte: int = 24):
     import tkinter as tk
@@ -37,7 +25,6 @@ def _executar_janela_teleprompter(texto: str, velocidade: float = 1.0, tamanho_f
     y = 66
     root.geometry(f"{w}x{h}+{x}+{y}")
     root.update_idletasks()
-    _ocultar_da_captura_hwnd(root.winfo_id())
 
     estado = {
         "pausado": False,
@@ -126,7 +113,7 @@ def _executar_janela_teleprompter(texto: str, velocidade: float = 1.0, tamanho_f
 
 
 def abrir_teleprompter(texto: str, velocidade: float = 1.0, tamanho_fonte: int = 24) -> str:
-    """Inicia o teleprompter flutuante (invisível em gravações) em thread separada sem travar o J.A.R.V.I.S."""
+    """Inicia o teleprompter flutuante em thread separada sem travar o J.A.R.V.I.S."""
     txt = str(texto or "").strip()
     if not txt:
         return "Informe o roteiro/texto para exibir no teleprompter."
@@ -136,4 +123,4 @@ def abrir_teleprompter(texto: str, velocidade: float = 1.0, tamanho_fonte: int =
         daemon=True,
         name="jarvis-teleprompter",
     ).start()
-    return "Teleprompter flutuante aberto no topo da tela (invisível para gravações). Use Espaço para pausar, ↑/↓ para velocidade e Esc para fechar."
+    return "Teleprompter flutuante aberto no topo da tela. Use Espaço para pausar, ↑/↓ para velocidade e Esc para fechar."

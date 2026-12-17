@@ -560,9 +560,10 @@ async def _edge(texto, arquivo, cancel, timeout=6, neutro=False):
         cal = obter_calibracao_tts()
         pitch_str = f"{cal['pitch_hz']:+d}Hz"
         rate_str = f"{cal['rate_pct']:+d}%"
+    voz_id = os.getenv("JARVIS_EDGE_VOICE", "pt-BR-FranciscaNeural")
     voz = edge_tts.Communicate(
         texto,
-        "pt-BR-AntonioNeural",
+        voz_id,
         rate=rate_str,
         pitch=pitch_str,
         connect_timeout=c_to,

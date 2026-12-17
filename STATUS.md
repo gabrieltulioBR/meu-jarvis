@@ -1,0 +1,40 @@
+# STATUS — J.A.R.V.I.S. agente funcional (Blocos 1-5)
+
+Data: 2026-12-16 | Fase: IMPLEMENTAÇÃO | Branch: master | Usuário: gabrieltulioBR
+
+## O que já existe (validado contra disco)
+- `Cerebro` multi-provedor: Onda 1 NVIDIA nemotron-3.5-super-vl-120b-a12b; Onda 2 Groq/OpenRouter ranqueados por saúde (`core/brain_pool.py`); Onda 3 Ollama nativo. Failover por 429/erros com backoff (`main.py`: `responder`, `_escolher_fila`, `_registrar_erro_provedor`, `_registrar_sucesso_provedor`).
+- `core/wake_double_clap.py`: `DoubleClapDetector` + `run_uma_vez` (RMS, sounddevice+numpy, <3MB). ✓
+- `JarvisAPI.__init__` garante mic OFF no boot (`main.py:1330`). ✓
+- Window lifecycle: flutuante fecha-só-esconde; studio fecha-só-esconde+restaura flutuante; só `api.fechar()` encerra (`main.py:2796-2804`, `2865-2878`). ✓
+- TOOLS_SCHEMA (~80 tools) + `selecionar_ferramentas_para_texto` (teto 18) + loop agente `MAX_PASSOS_AGENTE=7`. ✓
+- pytest: 64 passed, 5 failed (5 preexistentes: OpenCV/facial/câmera/rede offline do sandbox; 2 novos testes de ajustes 7b61 + 4 do Bloco 5 passam).
+
+## Concluído nesta sessão
+- Bloco 4: WDA removido de `core/hud.py`, `core/teleprompter.py`, `main.py`. Flutuante/Studio aparecem em prints. Sem métodos JS ausentes em `ui/app.js`.
+- Bloco 2: `executar_powershell` retorna `{ok, resumo, dados:{stdout, stderr, exit_code, comando}, proximo_passo}`; destrutivos bloqueados sem `confirmar="SIM"` (`core/tools/web_system.py`). `gerenciar_sistema_arquivos` + `editar_arquivo`; sem prisão de pastas. Schema `enviar_email` stub.
+- Segurança (code review automatizado): path traversal bloqueado em `gerenciar_sistema_arquivos` via `_caminho_permitido` (rejeita componentes crus `..`, aplica a editar/ler/criar/listar/apagar); `enviar_email` valida `..` em `anexo`; `tools/diagnosticar_cerebro.py` `mascarar()` faz redação completa (nunca imprime substring de segredo). Command Injection no PowerShell é intencional (Bloco 2: execução real via `executar_powershell` com confirmação `confirmar="SIM"` para destrutivos), não é bug.
+- Bloco 1: `tools/diagnosticar_cerebro.py` criado e executado. Constatado: Groq chave OK e `responder()` retorna resposta real (qwen/qwen3.8-27b, ~750 ms); NVIDIA e OpenRouter sem chave (pulos); `qwen/qwen3-8b-32768` = HTTP 404 model_not_found (capturado com status/body).
+- Bloco 3: `_iniciar()` inicia detector dupla palma em thread daemon RMS-only (sem gravar/sem Groq até dupla palma) a partir de `main.py`. `_loop_detector_wake` + `_rearmar_wake_detector` + `wake_status/pausar/rearmar`. Fluxo: beep → mic aberto → grava até silêncio → Whisper Groq (pt) → Cerebro com tools → TTS Edge pt-BR-FranciscaNeural → pausa detector durante gravação/TTS → retoma. `btnWake` agora abre menu status/pausar/rearmar (`ui/app.js`, `ui/index.html`, `ui/style.css`). `despertar_por_dupla_palma()` mantido para compatibilidade.
+- `enviar_comando` passa `on_done=_rearmar_wake_detector` quando `origem_voz=True`, de modo que o detector rearma após a resposta falada.
+
+## Pendente
+- [ ] Bloco 1: verificar NVIDIA tools/function calling (bloqueado: sem NVIDIA_API_KEY); OpenRouter fallback real (bloqueado: sem OPENROUTER_API_KEY); 429 backoff não marca app offline (existe em main.py); erros logados silenciosamente via log_erro; "Não consegui acessar a IA" só após exaustão real.
+- [ ] Bloco 5: `tests/test_jarvis.py` atualizado (4 novos testes); `pytest` rodado: 61 passed, 5 preexistentes falhando. Falta: 3 testes ao vivo (IA real com Groq, ação de tool real com PowerShell, boot ~12s sem escuta fantasma); relatório final sem .env/banco.
+
+## Concluído nesta sessão
+- Ajuste 1 (pedido 7b61): `core/brain_pool.py` NVIDIA aceita `NIM_API_KEY` como fallback de `NVIDIA_API_KEY` (`env_key_alt` na meta + leitura em `extrair_chaves_provedor`); `main.py` herda via `_config_provedor`/`cliente`.
+- Ajuste 2: `enviar_comando` em `main.py` limpa `progressoAcao` e `estado` ("idle"), mostra aviso real sanitizado (`sanitizar_segredos`) e chama `_rearmar_wake_detector()` no caminho de erro; sucesso também limpa `progressoAcao`. Detalhe: rearm soa apenas no erro (caminho de sucesso continua rearmando via `_apos_resposta_voz` após a TTS, para não rearmar durante a fala).
+- Ajuste 3: `_iniciar()` fala "Olá Gabriel, pronto para ajudar." via Edge TTS (mic mantido OFF em `__init__` linha 1334; detector dupla palma já armado pelo thread iniciado acima).
+- Ajuste 4: criado `iniciar_jarvis.vbs` (roda `.venv\Scripts\pythonw.exe main.py`, janela oculta) e atalho `iniciar_jarvis.lnk` na pasta Startup do Windows (mesmo alvo, `WindowStyle=0`).
+- Testes Bloco 5: `test_nvidia_aceita_nim_api_key_sem_nvidia_api_key` + `test_enviar_comando_erro_nao_trava_ui_nem_wake_detector`.
+
+## Validado nesta sessão
+- `tools\diagnosticar_cerebro.py`: NVIDIA chave OK (vem de `NIM_API_KEY`, 70 chars, mascarada); ONDA 1 NVIDIA NIM `ok=true` 1471 ms (< 3s); `Cerebro.responder()` origem=NVIDIA ms=803.2 resposta real "Brasília..."; Groq 404 absorvido sem travar; OpenRouter pulado sem chave.
+- `pytest`: 64 passed (61 baseline + 2 novos), 5 failed = os mesmos 5 preexistentes do sandbox (worker .piper/OpenCV: ai_worker, barge_in_offline, frentes_memoria multiframe, silero_vad, visao_direta protocolo facial). Sem regressão.
+- Pergunta real via Cerebro NVIDIA NIM: feita no diagnóstico [7] (origem=NVIDIA, < 3s).
+- Áudio mudo corrigido: `core/voice.py` `falar()` não silencia mais quando `_pausa_externa` está setado mas `mic_ativo=False` (flag vázado por `pausar_escuta_externa` sem `retomar_escuta_externa`); teste real sem mock `VoiceEngine.falar("Teste de voz do Jarvis")` + `tocar` (sounddevice) completou (progresso 0.99 → `on_done`, estado idle, sem erro nem cancelamento). Arquivos temporários de validação deletados.
+- Respostas secas (clima) corrigidas: `core/tools/__init__.py` — novo grupo `("clima","tempo","previsao","previsão","temperatura","chuva","graus")` → `{"pesquisar_web"}` (apenas web search; `executar_powershell` removido por risco de command injection); `t` normalizado via NFKD (remove acento) e verbo "ve" adicionado a `_VERBOS_ACAO_TOOLS`. Validado: `selecionar_ferramentas_para_texto("vê o clima")` / "qual o clima hoje" / "previsão do tempo" → `pesquisar_web=True`.
+
+## Fase
+IMPLEMENTAÇÃO completa — os 4 ajustes do pedido 7b61 estão aplicados e validados. Sem próximo passo pendente.

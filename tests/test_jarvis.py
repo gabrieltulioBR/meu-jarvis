@@ -86,6 +86,7 @@ from core.voice import (
     gerar_bip_escuta,
     juntar_letras_soletradas,
 )
+from core.wake_double_clap import DoubleClapDetector
 from main import Cerebro, JarvisAPI, elevar_para_admin, sanitizar_segredos
 
 
@@ -246,7 +247,7 @@ class Teste(unittest.TestCase):
         self.assertEqual(txt, "Abre Stranger Things no Firefox")
         kwargs = fake_groq.audio.transcriptions.create.call_args.kwargs
         self.assertEqual(kwargs["model"], "whisper-large-v3")
-        self.assertNotIn("language", kwargs)
+        self.assertEqual(kwargs.get("language"), "pt")
         self.assertEqual(kwargs["prompt"], PROMPT_STT_BILINGUE)
 
         # Offline -> alterna automaticamente para motor local sem chamar Groq
@@ -880,6 +881,30 @@ class Teste(unittest.TestCase):
         self.assertEqual((resp, origem), ("Janela 'Mozilla Firefox' focada.", "PC"))
         self.assertEqual(c_fast.chat.completions.create.call_count, 1)
         self.assertTrue(brain_fast._eh_saida_tecnica("Janela real: 'WhatsApp' | Controles Set-of-Mark: 5"))
+
+    def test_nvidia_aceita_nim_api_key_sem_nvidia_api_key(self):
+        # NVIDIA funciona com NIM_API_KEY quando NVIDIA_API_KEY nao existe no .env
+        with patch.dict(os.environ, {"NVIDIA_API_KEY": "", "NIM_API_KEY": "nvapi_teste_nim_0000111122223333"}, clear=False):
+            brain_nv = Cerebro()
+            _, key_nv, _ = brain_nv._config_provedor("NVIDIA")
+        self.assertEqual(key_nv, "nvapi_teste_nim_0000111122223333")
+        self.assertTrue(brain_nv.provedor_configurado("NVIDIA"))
+
+    def test_enviar_comando_erro_nao_trava_ui_nem_wake_detector(self):
+        api = JarvisAPI()
+        api._js = Mock()
+        api._voice.repouso = Mock()
+        api._rearmar_wake_detector = Mock()
+        api._ia.responder = Mock(side_effect=TimeoutError("provider timeout"))
+        ok = api.enviar_comando("Qualquer coisa")
+        self.assertTrue(ok)
+        api._js.assert_any_call("progressoAcao", "")
+        api._js.assert_any_call("estado", "idle")
+        avisos = [c.args[1] for c in api._js.call_args_list if c.args and c.args[0] == "aviso"]
+        self.assertTrue(any("Falha ao processar o pedido • provider timeout" in a for a in avisos))
+        mensagens = [c.args[2] for c in api._js.call_args_list if c.args and len(c.args) > 2 and c.args[0] == "mensagem"]
+        self.assertTrue(any("Falha ao processar o pedido • provider timeout" in m for m in mensagens))
+        api._rearmar_wake_detector.assert_called_once()
 
     def test_seguranca_foco_whatsapp_e_ocr_downscale_cache(self):
         from core.tools.desktop import _focar_compositor_e_enviar
@@ -2160,8 +2185,8 @@ class Teste(unittest.TestCase):
                 self.assertNotEqual(api2._chat_ativo_id, novo_res["chat"]["id"])
 
                 # 4) Janela Studio separada (lazy) + comando direto 'abrir chat'
-                fake_win = NS(events=NS(closed=[]), restore=Mock(), show=Mock(), destroy=Mock(), run_js=Mock())
-                fake_win.events.closed = []
+                fake_win = NS(events=NS(closing=[]), restore=Mock(), show=Mock(), destroy=Mock(), run_js=Mock())
+                fake_win.events.closing = []
                 # Simula evento pywebview (+=)
                 class _Evt:
                     def __init__(self):
@@ -2169,7 +2194,7 @@ class Teste(unittest.TestCase):
                     def __iadd__(self, cb):
                         self.cbs.append(cb)
                         return self
-                fake_win.events.closed = _Evt()
+                fake_win.events.closing = _Evt()
                 with patch("main.webview.create_window", return_value=fake_win) as m_create:
                     r_open = api2.abrir_studio("remoto")
                     self.assertTrue(r_open["ok"])
@@ -3486,6 +3511,148 @@ class Teste(unittest.TestCase):
         self.assertEqual(limpar_tts("Antes <think>cortado sem fechar"), "Antes")
         bp._MODEL_HEALTH.clear()
         bp._OPENROUTER_FREE_MEM.update({"ts": 0.0, "chat": [], "visao": []})
+
+    # -------------------- Novos testes: migracao lean OpenJarvis --------------------
+
+    def test_wake_double_clap_detector_com_mocks(self):
+        """DoubleClapDetector: dupla palma entre 120-600ms dispara callback; fora do alcance nao."""
+        eventos = []
+        agora = [0.0]
+        detector = DoubleClapDetector(
+            callback=lambda: eventos.append("double-clap"),
+            now=lambda: agora[0],
+        )
+
+        # Forca calibracao com 16 blocos de silencio (RMS baixo)
+        silencio = b"\x00\x00" * 512
+        for _ in range(16):
+            detector.process_chunk(silencio)
+        self.assertTrue(detector.calibrated)
+        limiar = detector.threshold
+
+        detector._calibrated = True
+        detector._threshold = limiar
+
+        def transiente(duracao_ms):
+            """Simula um transiente curto de RMS forte que termina apos duracao_ms."""
+            detector.process_chunk(b"\xff\x7f" * 512)  # acima do limiar (inicio do burst)
+            agora[0] += duracao_ms / 1000.0
+            detector.process_chunk(silencio)  # abaixo do limiar (fim do burst)
+
+        # Primeira palma em t=0
+        transiente(100)
+        self.assertEqual(eventos, [])
+        self.assertIsNotNone(detector._last_clap_time)
+
+        # Segunda palma a 300 ms (dentro de 120-600) -> double-clap
+        agora[0] += 0.300
+        transiente(100)
+        self.assertIn("double-clap", eventos)
+
+    def test_wake_double_clap_rejeita_fora_do_alcance(self):
+        """Intervalo > 600 ms ou duracao > 250 ms nao deve ser double-clap."""
+        eventos = []
+        agora = [0.0]
+        detector = DoubleClapDetector(
+            callback=lambda: eventos.append("double-clap"),
+            now=lambda: agora[0],
+        )
+        silencio = b"\x00\x00" * 512
+        for _ in range(16):
+            detector.process_chunk(silencio)
+        limiar = detector.threshold
+
+        detector._calibrated = True
+        detector._threshold = limiar
+
+        def transiente(duracao_ms):
+            detector.process_chunk(b"\xff\x7f" * 512)
+            agora[0] += duracao_ms / 1000.0
+            detector.process_chunk(silencio)
+
+        # Primeira palma
+        transiente(100)
+        agora[0] += 0.700  # 700 ms > CLAP_MAX_INTERVAL_MS (600)
+        transiente(100)
+        self.assertNotIn("double-clap", eventos)
+
+        eventos.clear()
+        detector._last_clap_time = None
+
+        # Transiente longo (400 ms > CLAP_MAX_DURATION_MS 250) nao e palma
+        transiente(400)
+        self.assertNotIn("double-clap", eventos)
+
+    def test_executar_powershell_retorna_estruturado_com_saida(self):
+        """executar_powershell retorna contrato {ok,resumo,dados,proximo_passo} com stdout/stderr/exit_code separados."""
+        res = executar_ferramenta_estruturada("executar_powershell", {"comando": "Write-Output 'ok_pwsh_teste'"})
+        self.assertEqual(set(res.keys()), {"ok", "resumo", "dados", "proximo_passo"})
+        self.assertTrue(res["ok"], res["resumo"])
+        self.assertIn("ok_pwsh_teste", res["dados"]["stdout"])
+        self.assertEqual(res["dados"]["exit_code"], 0)
+        self.assertEqual(res["dados"]["comando"], "Write-Output 'ok_pwsh_teste'")
+
+    def test_executar_powershell_destrutivo_bloqueado_sem_confirmar(self):
+        """Comando destrutivo sem confirmar='SIM' nao executa (ok=False, confirmacao_necessaria)."""
+        res = executar_ferramenta_estruturada("executar_powershell", {"comando": "Remove-Item -Recurse C:\\tmp_teste_jarvis"})
+        self.assertFalse(res["ok"])
+        self.assertIn("bloqueado", res["resumo"].lower())
+        self.assertTrue(res["dados"].get("confirmacao_necessaria"))
+
+    def test_executar_powershell_destrutivo_nao_executa_confirmar_invalido(self):
+        """confirmar diferente de 'SIM' nao libera comando destrutivo."""
+        res = executar_ferramenta_estruturada("executar_powershell", {"comando": "del C:\\tmp_teste_jarvis\\x.txt", "confirmar": "NAO"})
+        self.assertFalse(res["ok"])
+
+    def test_gerenciar_sistema_arquivos_editar_arquivo(self):
+        """editar_arquivo escreve e relê conteúdo sem prisão de pastas (local absoluto)."""
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as td:
+            w = executar_ferramenta_estruturada("gerenciar_sistema_arquivos", {"operacao": "editar_arquivo", "local": td, "nome": "jarvis_editar.txt", "conteudo": "conteudo de teste jarvis"})
+            self.assertTrue(w["ok"], w["resumo"])
+            l = executar_ferramenta_estruturada("gerenciar_sistema_arquivos", {"operacao": "ler_arquivo", "local": td, "nome": "jarvis_editar.txt"})
+            self.assertTrue(l["ok"], l["resumo"])
+            self.assertIn("conteudo de teste jarvis", l["resumo"])
+
+    def test_gerenciar_sistema_arquivos_bloqueia_path_traversal(self):
+        """editar_arquivo com '..' no nome quando local e uma pasta mapeada deve ser rejeitado (path traversal)."""
+        res = executar_ferramenta_estruturada(
+            "gerenciar_sistema_arquivos",
+            {"operacao": "editar_arquivo", "local": "desktop", "nome": "..\\..\\windows\\win.ini", "conteudo": "x"},
+        )
+        self.assertIn("não permitido", res["resumo"].lower())
+
+    def test_edge_tts_voz_padrao_francisca_neural(self):
+        """Edge TTS default e pt-BR-FranciscaNeural; JARVIS_EDGE_VOICE sobrescreve a voz."""
+        usado = {}
+
+        class FakeCommunicate:
+            def __init__(self, texto, voz, **kwargs):
+                usado["texto"] = texto
+                usado["voz"] = voz
+
+            async def save(self, arquivo):
+                Path(arquivo).write_bytes(_wav_valido())
+
+        # Voz padrão (sem JARVIS_EDGE_VOICE)
+        with patch.dict(os.environ, {}, clear=True):
+            os.environ.pop("JARVIS_EDGE_VOICE", None)
+            with patch("core.speech.edge_tts.Communicate", FakeCommunicate), \
+                 patch("core.speech.esta_online", return_value=True):
+                sintese = Sintese()
+                wav = sintese.gerar("Olá, teste de voz.", "rapida", threading.Event(), self.fail)
+        self.assertTrue(validar_wav(wav))
+        self.assertEqual(usado.get("voz"), "pt-BR-FranciscaNeural")
+
+        # Sobrescrita via variável de ambiente
+        usado.clear()
+        with patch.dict(os.environ, {"JARVIS_EDGE_VOICE": "pt-BR-AntonioNeural"}, clear=True), \
+             patch("core.speech.edge_tts.Communicate", FakeCommunicate), \
+             patch("core.speech.esta_online", return_value=True):
+            sintese = Sintese()
+            wav = sintese.gerar("Outra frase de teste.", "rapida", threading.Event(), self.fail)
+        self.assertTrue(validar_wav(wav))
+        self.assertEqual(usado.get("voz"), "pt-BR-AntonioNeural")
 
 
 

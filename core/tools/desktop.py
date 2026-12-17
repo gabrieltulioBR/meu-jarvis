@@ -826,6 +826,16 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
 
         # Caso 1: conversa com o alvo já aberta na tela (ou envio explícito para a conversa aberta)
         cabecalho_ok = _confirmar_cabecalho_conversa(insp_inicial, nome_contato) if nome_contato else False
+        if nome_contato and cabecalho_ok:
+            # Exige match exato no cabeçalho: não envia para contato parecido (ex.: "Alan Anderson" vs "Hallan Anderson")
+            cabecalho_exato = any(
+                _norm(str(el.get("nome", "")).strip()) == _norm(nome_contato)
+                for el in insp_inicial.get("elementos", [])
+                if el.get("tipo") in ("TextControl", "ButtonControl", "GroupControl", "ListItemControl", "OCRText")
+                and str(el.get("nome", "")).strip()
+            )
+            if not cabecalho_exato:
+                cabecalho_ok = False
         if cabecalho_ok or not nome_contato:
             campo_msg = _encontrar_campo_mensagem_whatsapp(
                 insp_inicial.get("elementos", []), ret_inicial, permitir_fallback=cabecalho_ok
@@ -849,9 +859,19 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
             lista_op = ", ".join(aval_inicial["opcoes"])
             return f"Encontrei mais de um contato parecido ({lista_op}). Diga qual deles antes de enviar. Mensagem não enviada por segurança."
         card_visivel = aval_inicial.get("card")
-        if card_visivel and similaridade_contato(card_visivel.get("nome", ""), nome_contato) >= 0.72:
-            card = card_visivel
-        else:
+        card = None
+        if card_visivel:
+            nome_card_vis = str(card_visivel.get("nome", "")).strip()
+            if _norm(nome_card_vis) == _norm(nome_contato):
+                card = card_visivel
+            elif similaridade_contato(nome_card_vis, nome_contato) >= 0.72:
+                # Contato parecido mas não exato: pede confirmação em vez de fingir que enviou
+                return (
+                    f"Encontrei '{nome_card_vis}' no WhatsApp, mas você pediu '{nome_contato}'. "
+                    "Confirma que posso enviar para esse contato? Mensagem não enviada por segurança."
+                )
+
+        if card is None:
             # Caso 3: foca a caixa de busca global no topo esquerdo (evita Ctrl+F abrir busca interna do chat no WebView2)
             if not _garantir_janela_whatsapp_em_foco(hwnd_atual):
                 return "Não consegui manter o WhatsApp em primeiro plano para buscar o contato. Mensagem não enviada por segurança."
@@ -908,6 +928,12 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
 
         cx, cy = int(card["x"]), int(card["y"])
         nome_card = (card.get("nome") or nome_contato).strip()
+        if _norm(nome_card) != _norm(nome_contato):
+            # Contato encontrado por busca mas não é match exato: pede confirmação em vez de fingir que enviou
+            return (
+                f"Encontrei '{nome_card}' no WhatsApp, mas você pediu '{nome_contato}'. "
+                "Confirma que posso enviar para esse contato? Mensagem não enviada por segurança."
+            )
         if not _garantir_janela_whatsapp_em_foco(hwnd_atual):
             return "O WhatsApp perdeu o foco antes de abrir a conversa. Mensagem não enviada por segurança."
         mover_mouse_real(cx, cy, rotulo=f"JARVIS • {nome_card[:16]}", duration=0.28)
