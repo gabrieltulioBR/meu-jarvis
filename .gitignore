@@ -29,3 +29,4 @@ vozes/*.tmp
 vozes/cache_studio/
 vozes/parakeet-tdt-0.6b-v3-int8/
 logs/
+preferencias.json

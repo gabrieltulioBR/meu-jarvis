@@ -2776,6 +2776,18 @@ class Teste(unittest.TestCase):
         self.assertTrue(tg.processar_update({"message": {"chat": {"id": 999}, "text": "/wifi"}})["ok"])
         self.assertIn("OK:escanear rede wifi", enviadas[0][1])
 
+        # TELEGRAM_ALLOWED_USER_ID autoriza por usuário; /print envia foto real via sendPhoto
+        with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USER_ID": "777", "TELEGRAM_ALLOWED_CHAT_IDS": "", "TELEGRAM_BOT_TOKEN": "tok"}):
+            from core.telegram_bridge import telegram_configurado
+            self.assertTrue(telegram_configurado())
+            fotos = []
+            tg_u = TelegramBridge(lambda cmd: "ok", token="tok", capturar_print_cb=lambda: b"PNGDATA")
+            tg_u.enviar_foto = lambda cid, img, leg="": fotos.append((cid, img)) or True
+            tg_u.enviar_texto = lambda cid, t: None
+            self.assertFalse(tg_u.processar_update({"message": {"chat": {"id": 5}, "from": {"id": 1}, "text": "/print"}})["ok"])
+            self.assertTrue(tg_u.processar_update({"message": {"chat": {"id": 5}, "from": {"id": 777}, "text": "/print"}})["ok"])
+            self.assertEqual(fotos, [("5", b"PNGDATA")])
+
         with tempfile.TemporaryDirectory() as tmp:
             db_tmp = os.path.join(tmp, "full_suite.db")
             with patch.object(mem, "DB_PATH", db_tmp):

@@ -2,6 +2,14 @@
 
 Data: 2026-12-16 | Fase: IMPLEMENTAÇÃO | Branch: master | Usuário: gabrieltulioBR
 
+## Sessão 2026-12-17 — Finalização uso diário 8 GB (Híbrido Leve)
+- `preferencias.json` agora ignorado (`git rm --cached`, arquivo local mantido: voz=rapida, voice_auth=false); modelo em `preferencias.example.json`. Fallback de voz no código já era `"rapida"` (`main.py` `padrao`).
+- Híbrido Leve: com internet `_escolher_fila` retorna só nuvem (NVIDIA NIM preferida via `Cerebro(provedor_preferido="NVIDIA")`, Groq Whisper `language="pt"`, Edge `pt-BR-FranciscaNeural`); Ollama só entra na fila offline e é descarregado da RAM quando a internet volta (`_on_rede` em `_iniciar`) e no `fechar()`.
+- 7 skills hermes importadas para `skills_jarvis/` (arxiv, codebase-inspection, grounded-citations, requesting-code-review, simplify-code, systematic-debugging, test-driven-development) com frontmatter `name/description/triggers`.
+- `core/telegram_bridge.py`: aceita `TELEGRAM_ALLOWED_USER_ID` (união com `TELEGRAM_ALLOWED_CHAT_IDS`, autoriza por chat ou usuário); `/print` envia foto real via `sendPhoto` (multipart). `core/remote_bridge.py` revisado (Bearer, painel, `/qrcode`): sem mudança necessária.
+- Validado: pytest 64 passed / 6 failed (5 preexistentes do sandbox + `biometria_adaptativa`, que falha por `PermissionError` em temp mp3 também sem as mudanças); Edge TTS real gerou mp3 (21456 bytes); NVIDIA NIM real respondeu em ~700 ms.
+- Não commitados: `.env`, `jarvis_memory.db`, `logs/`, `preferencias.json`.
+
 ## O que já existe (validado contra disco)
 - `Cerebro` multi-provedor: Onda 1 NVIDIA nemotron-3.5-super-vl-120b-a12b; Onda 2 Groq/OpenRouter ranqueados por saúde (`core/brain_pool.py`); Onda 3 Ollama nativo. Failover por 429/erros com backoff (`main.py`: `responder`, `_escolher_fila`, `_registrar_erro_provedor`, `_registrar_sucesso_provedor`).
 - `core/wake_double_clap.py`: `DoubleClapDetector` + `run_uma_vez` (RMS, sounddevice+numpy, <3MB). ✓

@@ -1,10 +1,12 @@
 """Ponte Remota via Bot do Telegram (100% lazy, 0 dependências extras, 0 MB RAM quando TELEGRAM_BOT_TOKEN estiver vazio).
 
 Permite comandar o J.A.R.V.I.S. pelo Telegram de qualquer lugar (/status, /print, /wifi ou texto livre),
-restringindo acesso estritamente aos IDs autorizados em TELEGRAM_ALLOWED_CHAT_IDS.
+restringindo acesso estritamente aos IDs autorizados em TELEGRAM_ALLOWED_CHAT_IDS e/ou TELEGRAM_ALLOWED_USER_ID.
 """
+import base64
 import json
 import os
+import uuid
 import threading
 import time
 import urllib.parse
@@ -12,19 +14,31 @@ import urllib.request
 
 
 def telegram_configurado() -> bool:
-    return bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip() and os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").strip())
+    return bool(os.getenv("TELEGRAM_BOT_TOKEN", "").strip() and _ids_autorizados())
 
 
 def _ids_autorizados() -> set[str]:
-    bruto = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").strip()
-    return {p.strip() for p in bruto.split(",") if p.strip()}
+    """União de TELEGRAM_ALLOWED_CHAT_IDS (lista) e TELEGRAM_ALLOWED_USER_ID (id único ou lista)."""
+    ids = set()
+    for var in ("TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_ALLOWED_USER_ID"):
+        ids |= {p.strip() for p in os.getenv(var, "").replace(";", ",").split(",") if p.strip()}
+    return ids
+
+
+def _capturar_print_png() -> bytes:
+    """Captura a tela real (sem salvar no Desktop) e devolve os bytes da imagem."""
+    from core.tools.vision_uia import obter_print_tela
+
+    res = obter_print_tela(salvar_arquivo=False)
+    return base64.b64decode(res.get("screenshot_b64") or "")
 
 
 class TelegramBridge:
     """Cliente long-polling ultraleve usando apenas urllib da stdlib."""
 
-    def __init__(self, executar_comando_cb, token=None, allowed_ids=None):
+    def __init__(self, executar_comando_cb, token=None, allowed_ids=None, capturar_print_cb=None):
         self._executar = executar_comando_cb
+        self._capturar_print = capturar_print_cb or _capturar_print_png
         self._token = (token if token is not None else os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
         self._allowed = set(str(x) for x in allowed_ids) if allowed_ids is not None else _ids_autorizados()
         self._stop = threading.Event()
@@ -53,22 +67,57 @@ class TelegramBridge:
         except Exception:
             pass
 
+    def enviar_foto(self, chat_id: str, imagem: bytes, legenda: str = "") -> bool:
+        """Envia foto real via sendPhoto (multipart/form-data, stdlib)."""
+        if not imagem:
+            return False
+        limite = uuid.uuid4().hex
+        partes = []
+        for nome, valor in (("chat_id", str(chat_id)), ("caption", str(legenda or "")[:900])):
+            partes.append(
+                f'--{limite}\r\nContent-Disposition: form-data; name="{nome}"\r\n\r\n{valor}\r\n'.encode("utf-8")
+            )
+        partes.append(
+            (f'--{limite}\r\nContent-Disposition: form-data; name="photo"; filename="print.png"\r\n'
+             "Content-Type: image/png\r\n\r\n").encode("utf-8") + imagem + b"\r\n"
+        )
+        partes.append(f"--{limite}--\r\n".encode("utf-8"))
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{self._token}/sendPhoto",
+            data=b"".join(partes),
+            headers={"Content-Type": f"multipart/form-data; boundary={limite}"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return bool(json.loads(resp.read().decode("utf-8", errors="ignore")).get("ok"))
+        except Exception:
+            return False
+
     def processar_update(self, upd: dict) -> dict:
         msg = upd.get("message") or {}
         chat_id = str((msg.get("chat") or {}).get("id") or "")
+        user_id = str((msg.get("from") or {}).get("id") or "")
         texto = str(msg.get("text") or "").strip()
         if not chat_id or not texto:
             return {"ok": False, "ignorado": True}
-        if self._allowed and chat_id not in self._allowed:
+        if self._allowed and chat_id not in self._allowed and user_id not in self._allowed:
             return {"ok": False, "motivo": "chat_nao_autorizado"}
 
         low = texto.lower()
+        if low in ("/print", "print"):
+            try:
+                ok = self.enviar_foto(chat_id, self._capturar_print(), "Print da tela")
+            except Exception as exc:
+                self.enviar_texto(chat_id, f"J.A.R.V.I.S.: Falha ao capturar print ({type(exc).__name__}).")
+                return {"ok": False, "chat_id": chat_id, "motivo": "falha_print"}
+            if not ok:
+                self.enviar_texto(chat_id, "J.A.R.V.I.S.: Não consegui enviar o print.")
+            return {"ok": ok, "chat_id": chat_id, "foto": ok}
         if low in ("/status", "status"):
             cmd = "status do pc"
         elif low in ("/wifi", "wifi"):
             cmd = "escanear rede wifi"
-        elif low in ("/print", "print"):
-            cmd = "tirar print da tela"
         else:
             cmd = texto
 

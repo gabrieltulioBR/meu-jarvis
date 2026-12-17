@@ -417,9 +417,9 @@ class Cerebro:
             if self._falhas_429.get("Groq", 0) > 0:
                 onda1 = [p for p in onda1 if p[0] != "Groq"] + [p for p in onda1 if p[0] == "Groq"]
 
-        # Quando o runtime configura provedor preferido (ex.: NVIDIA 120B VL / 30B Lightning), coloca-o na frente!
-        if self.provedor_preferido and self.provedor_configurado(self.provedor_preferido):
-            pref = self.provedor_preferido
+        # Quando o runtime configura provedor preferido (JarvisAPI usa NVIDIA NIM: 0 MB local), coloca-o na frente!
+        pref = self.provedor_preferido
+        if pref and self.provedor_configurado(pref):
             if pref == "NVIDIA" and (pedido_doc or usar_visao):
                 onda1 = [nvidia_vis, nvidia_lightning, *[p for p in onda1 if p not in (nvidia_vis, nvidia_lightning)]]
             else:
@@ -437,6 +437,9 @@ class Cerebro:
         onda2 = ordenar_candidatos_por_saude(onda2)
 
         # Onda 3: modelos locais descobertos dinamicamente no Ollama (priorizando quente na RAM e leves <= 2B)
+        # Híbrido Leve: Ollama só entra na fila quando a internet caiu (nunca sobe/consulta local enquanto online).
+        if esta_online():
+            return [*onda1, *onda2]
         ollama_url, _, _ = self._config_provedor("Ollama")
         modelos_local = descobrir_modelos_ollama(ollama_url)
         # Se o Ollama local nao estiver respondendo na porta padrão, pula a onda
@@ -2794,7 +2797,13 @@ class JarvisAPI:
         import keyboard
 
         self._iniciar_bridge_remoto_se_ativo()
-        iniciar_monitor(on_mudanca=lambda st: self._js("conectividade", st))
+        def _on_rede(st):
+            self._js("conectividade", st)
+            if st == "online":
+                # Internet voltou: descarrega o Ollama local da RAM (modo Híbrido Leve).
+                threading.Thread(target=descarregar_ollama_ram, name="JarvisOllamaUnload", daemon=True).start()
+
+        iniciar_monitor(on_mudanca=_on_rede)
         self._js("conectividade", status_rede())
         try:
             st_db = verificar_tamanho_banco(limite_mb=25.0)
