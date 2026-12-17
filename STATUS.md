@@ -1,6 +1,18 @@
 # STATUS — J.A.R.V.I.S. agente funcional (Blocos 1-5)
 
-Data: 2026-12-16 | Fase: IMPLEMENTAÇÃO | Branch: master | Usuário: gabrieltulioBR
+Data: 2026-12-17 | Fase: IMPLEMENTAÇÃO | Branch: master | Usuário: gabrieltulioBR
+
+## Sessão 2026-12-17 (noite) — Pesquisa Skydive/Harness²/Nemotron 3 Ultra + fixes WhatsApp/remote/UI + CLAUDE.md
+- Pesquisa web validada: NVIDIA Nemotron 3 Ultra (`nvidia/nemotron-3-ultra-550b-a55b`, NIM + OpenRouter `:free`, 1M ctx, tool calling, sem `response_format`); OpenAI Skydive (MCP/plugin preferido a UI Automation, Esc 2× ou botão Stop); Google Harness² (Propose/Probe/Compose, Apache 2.0, arXiv:2610.14224). Resumo em `docs/ARQUITETURA_SKYDIVE_HARNESS.md`.
+- `core/brain_pool.py`: Nemotron 3 Ultra adicionado às filas NVIDIA e OpenRouter free. Testado ao vivo: `POST integrate.api.nvidia.com` 200 OK ~1,6s; `tools/diagnosticar_cerebro.py` confirma `Cerebro.responder()` origem=NVIDIA ok.
+- `core/tools/desktop.py`: fallback de busca do WhatsApp trocado de `Ctrl+F` (abria busca dentro da conversa aberta) para clique na caixa real da sidebar ou `Ctrl+Alt+/`, com confirmação via nova inspeção UIA antes de digitar.
+- `core/tools/vision_uia.py`: `obter_print_tela` agora salva em `J:\IA\meu-jarvis\temp\prints\` (nunca Desktop), com limpeza automática de arquivos >1h.
+- `core/remote_bridge.py`: `ConnectionResetError`/`BrokenPipeError` tratados em `_enviar_json`/`_enviar_bytes` e via `_ServidorSilencioso.handle_error` (sem traceback no terminal quando o celular fecha a conexão).
+- `ui/style.css`: badge de status (`.aviso-badge`) agora centralizado verticalmente, com `max-width`+ellipsis e `#cmd` ganha `padding-right` quando o aviso está visível — não cobre mais o texto digitado. `ui/index.html`: título do botão Studio agora "Abrir Painel / Studio".
+- `core/reflexao_pos_tarefa.py` (novo, 1º gancho leve do padrão Harness²): grava lição curta na memória (`salvar_memoria`, categoria `licao_aprendida`) quando uma tarefa falha ou passa de 3 passos de ferramenta; chamado em `main.py:enviar_comando` sem tocar no loop interno do `Cerebro`.
+- `CLAUDE.md` criado na raiz (128 linhas): arquitetura, limites de 8 GB, regras de segurança, fluxo de testes.
+- Painel de MCP/Skills no Studio já existia pronto (`ui/studio.html` seção "Conexões" → sub-abas Acesso Remoto/Servidores MCP/Plugins & Skills, backend em `main.py:hub_*` + `core/mcp_client.py`); nenhuma mudança necessária, só documentado.
+- `pytest`: 72 passed / 6 failed (mesmos 6 preexistentes do sandbox: ai_worker, barge_in_offline, biometria_adaptativa, frentes_memoria multiframe, silero_vad, visao_direta facial). Sem regressão.
 
 ## Sessão 2026-12-17 (tarde) — Boot limpo + painel remoto LAN (sem Telegram)
 Plano (marcar ao concluir):

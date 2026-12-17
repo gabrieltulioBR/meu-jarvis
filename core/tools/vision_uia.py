@@ -947,6 +947,28 @@ def analisar_tela_atual(foco="tela", incluir_ocr=True):
     }
 
 
+_TEMP_PRINTS_DIR = Path(__file__).resolve().parents[2] / "temp" / "prints"
+_LIMPEZA_TEMP_PRINTS = {"ts": 0.0}
+
+
+def _pasta_temp_prints() -> Path:
+    """Pasta de prints temporários em J:\\IA\\meu-jarvis\\temp\\prints (nunca no Desktop), com limpeza automática."""
+    import time
+
+    _TEMP_PRINTS_DIR.mkdir(parents=True, exist_ok=True)
+    agora = time.monotonic()
+    if agora - _LIMPEZA_TEMP_PRINTS["ts"] > 300.0:
+        _LIMPEZA_TEMP_PRINTS["ts"] = agora
+        limite = datetime.now().timestamp() - 3600.0
+        try:
+            for f in _TEMP_PRINTS_DIR.glob("jarvis_print_*.png"):
+                if f.stat().st_mtime < limite:
+                    f.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return _TEMP_PRINTS_DIR
+
+
 def obter_print_tela(salvar_arquivo=True, anotar_elementos=False, nome_arquivo=None):
     """Captura print real da tela (invisível ao HUD), opcionalmente com Set-of-Mark, e salva em PNG."""
     mapa_som = {}
@@ -963,8 +985,7 @@ def obter_print_tela(salvar_arquivo=True, anotar_elementos=False, nome_arquivo=N
         nome = (nome_arquivo or f"jarvis_print_{datetime.now():%Y%m%d_%H%M%S}.png").strip()
         if not nome.lower().endswith(".png"):
             nome += ".png"
-        dest = Path.home() / "Desktop" / nome
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest = _pasta_temp_prints() / nome
         img.save(dest, format="PNG")
         caminho = str(dest)
 

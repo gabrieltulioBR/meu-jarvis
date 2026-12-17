@@ -881,7 +881,9 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
                 )
 
         if card is None:
-            # Caso 3: foca a caixa de busca global no topo esquerdo (evita Ctrl+F abrir busca interna do chat no WebView2)
+            # Caso 3: foca a caixa de busca global "Pesquisar ou começar uma nova conversa" na sidebar.
+            # NUNCA usar Ctrl+F: no WhatsApp Web/Desktop (app aparece como [DocumentControl] na UIA) isso
+            # abre a busca DENTRO da conversa aberta. O atalho correto do WhatsApp Web/Desktop é Ctrl+Alt+/.
             if not _garantir_janela_whatsapp_em_foco(hwnd_atual):
                 return "Não consegui manter o WhatsApp em primeiro plano para buscar o contato. Mensagem não enviada por segurança."
             campo_busca = _encontrar_campo_busca_whatsapp(insp_inicial.get("elementos", []), retangulo=ret_inicial)
@@ -890,16 +892,24 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
                 mover_mouse_real(bx, by, rotulo="JARVIS • Buscar", duration=0.25)
                 pyautogui.click(bx, by)
                 time.sleep(0.15)
-            elif ret_inicial and len(ret_inicial) == 4 and (ret_inicial[2] - ret_inicial[0]) >= 350:
-                l, t, r, b = ret_inicial
-                bx = l + min(int((r - l) * 0.18), 220)
-                by = t + min(int((b - t) * 0.14), 155)
-                mover_mouse_real(bx, by, rotulo="JARVIS • Buscar", duration=0.25)
-                pyautogui.click(bx, by)
-                time.sleep(0.15)
             else:
-                pyautogui.hotkey("ctrl", "f")
-                time.sleep(0.2)
+                pyautogui.hotkey("ctrl", "alt", "/")
+                time.sleep(0.25)
+
+            # Confirmação visual: se o atalho não focou nenhum EditControl de busca da sidebar, usa o
+            # último recurso geométrico (canto superior esquerdo) em vez de digitar às cegas na conversa aberta.
+            if not campo_busca:
+                insp_foco = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
+                campo_confirmado = _encontrar_campo_busca_whatsapp(
+                    insp_foco.get("elementos", []), retangulo=insp_foco.get("retangulo") or ret_inicial
+                )
+                if not campo_confirmado and ret_inicial and len(ret_inicial) == 4 and (ret_inicial[2] - ret_inicial[0]) >= 350:
+                    l, t, r, b = ret_inicial
+                    bx2 = l + min(int((r - l) * 0.18), 220)
+                    by2 = t + min(int((b - t) * 0.14), 155)
+                    mover_mouse_real(bx2, by2, rotulo="JARVIS • Buscar", duration=0.25)
+                    pyautogui.click(bx2, by2)
+                    time.sleep(0.15)
 
             pyautogui.hotkey("ctrl", "a")
             pyautogui.press("backspace")

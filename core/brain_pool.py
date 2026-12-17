@@ -44,6 +44,7 @@ PROVEDORES_POOL = {
         "url": "https://integrate.api.nvidia.com/v1",
         "timeout": 15,
         "modelos_chat": (
+            "nvidia/nemotron-3-ultra-550b-a55b",
             "nvidia/nemotron-3.5-super-vl-120b-a12b",
             "nvidia/nemotron-3.5-lightning-30b-a3b",
         ),
@@ -106,7 +107,7 @@ PROVEDORES_POOL = {
         "env_url": "OPENROUTER_BASE_URL",
         "url": "https://openrouter.ai/api/v1",
         "timeout": 22,
-        "modelos_chat": ("openrouter/free", "qwen/qwen3-coder:free", "meta-llama/llama-3.3-70b-instruct:free"),
+        "modelos_chat": ("nvidia/nemotron-3-ultra-550b-a55b:free", "openrouter/free", "qwen/qwen3-coder:free", "meta-llama/llama-3.3-70b-instruct:free"),
         "modelos_visao": ("openrouter/free",),
         "env_model": "OPENROUTER_MODEL",
         "env_vision": "OPENROUTER_VISION_MODEL",

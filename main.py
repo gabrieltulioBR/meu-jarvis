@@ -2617,16 +2617,31 @@ class JarvisAPI:
                 self._estado("pensando")
                 self._js("progressoAcao", "Analisando seu pedido…")
                 ctx_sky = self._skydive.obter_contexto_vivo() if (self._skydive and self._skydive.ativo) else None
+                _contador_passos = {"n": 0}
+
+                def _on_progresso(m):
+                    _contador_passos["n"] += 1
+                    self._js("progressoAcao", m)
+                    self._js("aviso", m)
+
                 resposta, origem = self._ia.responder(
                     texto,
                     self._ferramenta,
                     cancel_evt=cancel_evt,
                     imagem_usuario_b64=img_str or None,
                     contexto_skydive=ctx_sky,
-                    on_progresso=lambda m: (self._js("progressoAcao", m), self._js("aviso", m)),
+                    on_progresso=_on_progresso,
                     origem_voz=bool(origem_voz),
                     hud_flutuante=bool((not self._modo_app_principal) or self._flutuante_visivel),
                 )
+                try:
+                    from core.reflexao_pos_tarefa import registrar_licao_se_relevante
+
+                    registrar_licao_se_relevante(
+                        texto, _contador_passos["n"], ok=origem not in ("Sem conexão", "erro"), detalhe_falha=origem
+                    )
+                except Exception:
+                    pass
             if not self._voice.turno_ativo(turno_id) or origem == "Cancelado":
                 return False
             resposta = self._ia._deduplicar_texto(resposta)

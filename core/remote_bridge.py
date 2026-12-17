@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import sys
 import threading
 import time
 import urllib.parse
@@ -393,6 +394,16 @@ def ram_total_com_filhos_mb(pid=None) -> int:
         return -1
 
 
+class _ServidorSilencioso(ThreadingHTTPServer):
+    """Engole ConnectionResetError/BrokenPipeError (celular que fecha a conexão) sem spammar traceback no terminal."""
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
 class RemoteBridgeServer:
     """Servidor HTTP protegido por Bearer Token (JARVIS_REMOTE_TOKEN) com Painel Web mobile-first.
 
@@ -477,20 +488,26 @@ class RemoteBridgeServer:
 
             def _enviar_json(self, status, payload):
                 corpo = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(corpo)))
-                self._cabecalhos_seguranca()
-                self.end_headers()
-                self.wfile.write(corpo)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(corpo)))
+                    self._cabecalhos_seguranca()
+                    self.end_headers()
+                    self.wfile.write(corpo)
+                except (ConnectionResetError, BrokenPipeError):
+                    pass  # cliente (celular) fechou a conexão antes da resposta: não é erro do Jarvis
 
             def _enviar_bytes(self, status, content_type, data):
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(data)))
-                self._cabecalhos_seguranca()
-                self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(data)))
+                    self._cabecalhos_seguranca()
+                    self.end_headers()
+                    self.wfile.write(data)
+                except (ConnectionResetError, BrokenPipeError):
+                    pass
 
             def _ler_json(self, max_bytes=32768):
                 tam = int(self.headers.get("Content-Length", "0") or 0)
@@ -782,7 +799,7 @@ class RemoteBridgeServer:
     def iniciar(self):
         if self._server is not None:
             return self.port
-        self._server = ThreadingHTTPServer((self.host, self.port), self._criar_handler())
+        self._server = _ServidorSilencioso((self.host, self.port), self._criar_handler())
         self._server.daemon_threads = True
         self.port = int(self._server.server_address[1])
         self._thread = threading.Thread(
