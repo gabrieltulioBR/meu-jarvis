@@ -905,11 +905,29 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
                 )
                 if not campo_confirmado and ret_inicial and len(ret_inicial) == 4 and (ret_inicial[2] - ret_inicial[0]) >= 350:
                     l, t, r, b = ret_inicial
-                    bx2 = l + min(int((r - l) * 0.18), 220)
-                    by2 = t + min(int((b - t) * 0.14), 155)
+                    # Nunca chutar coordenada cega: ancora no título "Conversas" (ou equivalente) e
+                    # clica uma linha ABAIXO dele, onde fica a caixa "Pesquisar ou começar uma nova
+                    # conversa" — clicar direto no título só seleciona o texto azul, sem focar busca.
+                    cabecalho = None
+                    for el in insp_foco.get("elementos", []):
+                        nome_norm = _norm(el.get("nome", ""))
+                        if nome_norm in ("conversas", "chats") and el.get("x", 0) <= l + _largura_sidebar_whatsapp(r - l) and el.get("y", 0) <= t + 120:
+                            cabecalho = el
+                            break
+                    if cabecalho:
+                        bx2 = int(cabecalho["x"])
+                        by2 = int(cabecalho["y"]) + 40
+                    else:
+                        bx2 = l + min(int((r - l) * 0.18), 220)
+                        by2 = t + min(int((b - t) * 0.20), 190)
                     mover_mouse_real(bx2, by2, rotulo="JARVIS • Buscar", duration=0.25)
                     pyautogui.click(bx2, by2)
                     time.sleep(0.15)
+                    # Confirma que o clique focou mesmo um campo de texto (e não o título selecionado em azul).
+                    foco = verificar_foco_entrada_gui(bloquear_busca=False)
+                    if not foco.get("ok", True):
+                        pyautogui.hotkey("ctrl", "alt", "/")
+                        time.sleep(0.2)
 
             pyautogui.hotkey("ctrl", "a")
             pyautogui.press("backspace")

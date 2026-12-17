@@ -3655,8 +3655,8 @@ class Teste(unittest.TestCase):
         )
         self.assertIn("não permitido", res["resumo"].lower())
 
-    def test_edge_tts_voz_padrao_francisca_neural(self):
-        """Edge TTS default e pt-BR-FranciscaNeural; JARVIS_EDGE_VOICE sobrescreve a voz."""
+    def test_edge_tts_voz_padrao_antonio_neural(self):
+        """Edge TTS default e pt-BR-AntonioNeural (masculina); JARVIS_EDGE_VOICE sobrescreve a voz."""
         usado = {}
 
         class FakeCommunicate:
@@ -3675,7 +3675,7 @@ class Teste(unittest.TestCase):
                 sintese = Sintese()
                 wav = sintese.gerar("Olá, teste de voz.", "rapida", threading.Event(), self.fail)
         self.assertTrue(validar_wav(wav))
-        self.assertEqual(usado.get("voz"), "pt-BR-FranciscaNeural")
+        self.assertEqual(usado.get("voz"), "pt-BR-AntonioNeural")
 
         # Sobrescrita via variável de ambiente
         usado.clear()
@@ -3875,3 +3875,28 @@ class TesteBootLimpoERemoto(unittest.TestCase):
 
         url = url_painel_com_token("jrv_abc", porta=8765)
         self.assertIn("/painel#t=jrv_abc", url)
+
+
+class TesteManifestoAgente(unittest.TestCase):
+    """Manifesto dinâmico de autoconhecimento operacional injetado no prompt do Cerebro."""
+
+    def test_gerar_manifesto_lista_tools_mcp_e_skills(self):
+        from core.manifesto_agente import gerar_manifesto
+
+        texto = gerar_manifesto()
+        self.assertIn("AUTOCONHECIMENTO OPERACIONAL", texto)
+        self.assertIn("tools nativas", texto)
+        self.assertIn("Servidores MCP", texto)
+        self.assertIn("Skills ativas", texto)
+
+    def test_gerar_manifesto_respeita_max_chars(self):
+        from core.manifesto_agente import gerar_manifesto
+
+        texto = gerar_manifesto(max_chars=120)
+        self.assertLessEqual(len(texto), 120)
+
+    def test_prompt_do_main_inclui_manifesto(self):
+        import main
+
+        texto = main.prompt("teste de autoconhecimento")
+        self.assertIn("AUTOCONHECIMENTO OPERACIONAL", texto)

@@ -184,7 +184,13 @@ let wakeMenuAberto = false;
     if (r) r.textContent = `RAM ${ram}%`;
   };
 
-  window.motorVoz = function() {};
+  window.motorVoz = function(motor) {
+    const m = String(motor || "").trim();
+    const motoresFallback = ["Piper local", "SAPI5 local", "Kokoro Masc.", "Kokoro Fem.", "Kokoro PT-BR"];
+    if (motoresFallback.includes(m)) {
+      window.aviso(`Voz alternativa: ${m} (voz principal indisponível)`);
+    }
+  };
 
   window.rotaIA = function() {};
 
