@@ -348,9 +348,24 @@ def validar_token_bearer(auth_header, token_esperado) -> bool:
 
 
 def _dimensoes_tela():
+    """Resolução FÍSICA real da tela (DESKTOPHORZRES/VERTRES), não a virtualizada por DPI de GetSystemMetrics.
+
+    O processo do Jarvis não é DPI-aware, então GetSystemMetrics(0/1) devolve pixels lógicos
+    (ex.: 1536x960 numa tela 1920x1200 com escala 125%), enquanto o clique real do pyautogui/SetCursorPos
+    e o print capturado via mss operam em pixels físicos. Usar o valor errado faz o toque no print do
+    celular (rx/ry proporcional) cair em um ponto deslocado da tela real.
+    """
     try:
-        u32 = ctypes.windll.user32
-        return int(u32.GetSystemMetrics(0)) or 1920, int(u32.GetSystemMetrics(1)) or 1080
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        hdc = user32.GetDC(0)
+        try:
+            DESKTOPHORZRES, DESKTOPVERTRES = 118, 117
+            w = int(gdi32.GetDeviceCaps(hdc, DESKTOPHORZRES))
+            h = int(gdi32.GetDeviceCaps(hdc, DESKTOPVERTRES))
+        finally:
+            user32.ReleaseDC(0, hdc)
+        return w or 1920, h or 1080
     except Exception:
         return 1920, 1080
 
