@@ -170,6 +170,7 @@ class DoubleClapDetector:
         device: Optional[int] = None,
         on_event: Optional[Callable[[str], None]] = None,
         stop_after_event: bool = False,
+        deve_parar: Optional[Callable[[], bool]] = None,
     ) -> None:
         """Lê o microfone em bloco e processa até ser interrompido (Ctrl+C).
 
@@ -178,7 +179,12 @@ class DoubleClapDetector:
         ``stop_after_event`` for verdadeiro, o stream encerra logo após o
         primeiro evento (útil para passar o microfone a outro componente,
         como a gravacao de voz, sem abrir dois streams ao mesmo tempo).
+
+        ``deve_parar`` (opcional) é consultado a cada bloco (~64 ms); quando
+        retorna True o stream fecha o microfone e retorna imediatamente. Sem
+        ele o laço só termina por evento (stop_after_event) ou Ctrl+C.
         """
+        parar = deve_parar or (lambda: False)
         if sd is None:
             raise RuntimeError("sounddevice nao instalado (pip install sounddevice)")
         print(
@@ -193,6 +199,8 @@ class DoubleClapDetector:
             device=device,
         ) as stream:
             while not self._calibrated:
+                if parar():
+                    return
                 raw, _ = stream.read(self._chunk)
                 self.process_chunk(bytes(raw))
             print(
@@ -200,7 +208,7 @@ class DoubleClapDetector:
                 "Aguarde duplas palmas (Ctrl+C para sair)."
             )
             last_status = self._now()
-            while True:
+            while not parar():
                 raw, _ = stream.read(self._chunk)
                 event = self.process_chunk(bytes(raw))
                 if event == "double-clap":
@@ -245,6 +253,7 @@ def run_uma_vez(
             pass
 
     detector = DoubleClapDetector()
+    limite = time.monotonic() + max(1.0, float(timeout_s))
     try:
         detector.stream(
             device=device,
@@ -252,6 +261,7 @@ def run_uma_vez(
             if ev == "double-clap"
             else None,
             stop_after_event=True,
+            deve_parar=lambda: time.monotonic() >= limite,
         )
     except Exception:
         return detectado["ok"]

@@ -228,6 +228,8 @@ body.hud-aberto:not(.modo-mini) .hud-panel {
   flex-shrink: 0;
 }
 .icon-btn { width: 32px; height: 32px; border-radius: 999px; }
+/* display:inline-flex acima anulava o atributo [hidden] (o "Parar fala" ficava sempre visível). */
+.icon-btn[hidden], .pill-btn[hidden] { display: none !important; }
 .icon-btn:hover, .pill-btn:hover {
   background: rgba(255, 255, 255, 0.09);
   border-color: rgba(255, 255, 255, 0.12);
@@ -358,6 +360,12 @@ body.estado-pensando .status-dot,
 body.estado-gerando .status-dot { background: var(--accent-warn); box-shadow: 0 0 10px rgba(251, 191, 36, 0.85); }
 body.estado-ouvindo .status-dot,
 body.estado-falando .status-dot { background: var(--accent-live); box-shadow: 0 0 12px rgba(52, 211, 153, 0.9); }
+body.estado-executando .status-dot { background: #60a5fa; box-shadow: 0 0 12px rgba(96, 165, 250, 0.9); animation: jarvisPulsoDot 0.9s ease-in-out infinite; }
+body.estado-erro .status-dot { background: #f87171; box-shadow: 0 0 12px rgba(248, 113, 113, 0.95); }
+body.estado-erro .status-text { color: #fca5a5; }
+.btn-wake.ativo { color: var(--accent-live); }
+@keyframes jarvisPulsoDot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { body.estado-executando .status-dot { animation: none; } }
 
 .mic-live-bar {
   margin-top: 4px;

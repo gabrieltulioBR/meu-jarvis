@@ -336,7 +336,12 @@ class Teste(unittest.TestCase):
         self.assertIn("Tela atualizada", res)
 
     def test_remote_bridge_painel_auth_mouse_teclado_e_comando(self):
-        self.assertFalse(acesso_remoto_ativo())
+        # Hermético: não depende do preferencias.json real do usuário (que pode ter o remoto ligado).
+        with tempfile.TemporaryDirectory() as td_pref:
+            pref_tmp = Path(td_pref) / "preferencias.json"
+            self.assertFalse(acesso_remoto_ativo(prefs_path=pref_tmp))
+            pref_tmp.write_text(json.dumps({"acesso_remoto": True}), encoding="utf-8")
+            self.assertTrue(acesso_remoto_ativo(prefs_path=pref_tmp))
         self.assertTrue(validar_token_bearer("Bearer segredo123", "segredo123"))
         self.assertFalse(validar_token_bearer("Bearer errado", "segredo123"))
 
@@ -912,7 +917,10 @@ class Teste(unittest.TestCase):
         ok = api.enviar_comando("Qualquer coisa")
         self.assertTrue(ok)
         api._js.assert_any_call("progressoAcao", "")
-        api._js.assert_any_call("estado", "idle")
+        # Erro sai de "pensando" para o indicador vermelho "erro" (a UI volta a "Pronto" sozinha em 6 s).
+        estados = [c.args[1:] for c in api._js.call_args_list if c.args and c.args[0] == "estado"]
+        self.assertTrue(any(e and e[0] == "erro" and "provider timeout" in (e[1] if len(e) > 1 else "") for e in estados), estados)
+        api._voice.repouso.assert_not_called()  # não sobrescreve o estado de erro
         avisos = [c.args[1] for c in api._js.call_args_list if c.args and c.args[0] == "aviso"]
         self.assertTrue(any("Falha ao processar o pedido • provider timeout" in a for a in avisos))
         mensagens = [c.args[2] for c in api._js.call_args_list if c.args and len(c.args) > 2 and c.args[0] == "mensagem"]
@@ -3712,3 +3720,145 @@ class Teste(unittest.TestCase):
 
 
 
+
+
+class TesteBootLimpoERemoto(unittest.TestCase):
+    """Regressões da sessão 2026-12-17: instância única, boot silencioso, honestidade das tools e painel remoto."""
+
+    def test_instancia_unica_bloqueia_segunda_e_pede_mostrar(self):
+        from core.instancia_unica import InstanciaUnica, instancia_ativa, pedir_para_mostrar
+
+        a = InstanciaUnica(porta=47993)
+        self.assertTrue(a.adquirir())
+        try:
+            b = InstanciaUnica(porta=47993)
+            self.assertFalse(b.adquirir())
+            chamado = threading.Event()
+            a.escutar(chamado.set)
+            self.assertTrue(instancia_ativa(porta=47993))
+            self.assertTrue(pedir_para_mostrar(porta=47993))
+            self.assertTrue(chamado.wait(2))
+        finally:
+            a.liberar()
+
+    def test_boot_dupla_palma_desarmada_e_arma_so_por_clique(self):
+        api = JarvisAPI()
+        api._js = Mock()
+        self.assertFalse(api._wake_armado.is_set())
+        self.assertFalse(api.wake_status()["armado"])
+        with patch.object(api, "_loop_detector_wake") as loop:
+            st = api.wake_armar()
+            loop.assert_called_once()
+        self.assertTrue(api._wake_armado.is_set())
+        api.wake_desarmar()
+        self.assertFalse(api._wake_armado.is_set())
+        self.assertFalse(api.wake_status()["armado"])
+
+    def test_detector_palma_para_com_deve_parar(self):
+        import core.wake_double_clap as wdc
+
+        class _StreamFalso:
+            def __init__(self, *a, **k):
+                self.lidos = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n):
+                self.lidos += 1
+                return (bytes(n * 2), False)
+
+        cont = {"n": 0}
+
+        def _parar():
+            cont["n"] += 1
+            return cont["n"] > 40
+
+        with patch.object(wdc, "sd", NS(InputStream=_StreamFalso)):
+            wdc.DoubleClapDetector().stream(deve_parar=_parar)  # retorna em vez de loop infinito
+        self.assertGreater(cont["n"], 40)
+
+    def test_arquivos_ok_real_e_destrutivo_exige_confirmacao(self):
+        with tempfile.TemporaryDirectory() as td:
+            c = executar_ferramenta_estruturada("gerenciar_sistema_arquivos", {"operacao": "criar_arquivo", "local": td, "nome": "a.md", "conteudo": "um"})
+            self.assertTrue(c["ok"], c["resumo"])
+            sob = executar_ferramenta_estruturada("gerenciar_sistema_arquivos", {"operacao": "criar_arquivo", "local": td, "nome": "a.md", "conteudo": "dois"})
+            self.assertFalse(sob["ok"])
+            self.assertEqual(Path(td, "a.md").read_text("utf-8"), "um")
+            ap = executar_ferramenta_estruturada("gerenciar_sistema_arquivos", {"operacao": "apagar", "local": td, "nome": "a.md"})
+            self.assertFalse(ap["ok"])
+            self.assertTrue(Path(td, "a.md").exists())
+            ap2 = executar_ferramenta_estruturada("gerenciar_sistema_arquivos", {"operacao": "apagar", "local": td, "nome": "a.md", "confirmar": "SIM"})
+            self.assertTrue(ap2["ok"])
+            self.assertFalse(Path(td, "a.md").exists())
+            nf = executar_ferramenta_estruturada("gerenciar_sistema_arquivos", {"operacao": "ler_arquivo", "local": td, "nome": "nao_existe.txt"})
+            self.assertFalse(nf["ok"])
+
+    def test_falha_de_tool_chega_ao_modelo_como_falhou(self):
+        from core.tools import executar_ferramenta
+
+        with tempfile.TemporaryDirectory() as td:
+            txt = executar_ferramenta("gerenciar_sistema_arquivos", {"operacao": "ler_arquivo", "local": td, "nome": "x.txt"})
+        self.assertTrue(str(txt).startswith("FALHOU (ok=false)"), txt)
+
+    def test_whatsapp_sem_contato_nao_envia_e_ok_false(self):
+        from core.tools.desktop import enviar_whatsapp_inteligente
+
+        with patch("core.tools.desktop._focar_ou_abrir_whatsapp") as foco:
+            res = enviar_whatsapp_inteligente(contato="", mensagem="Oi")
+        foco.assert_not_called()
+        self.assertIn("não enviada", res)
+        with patch("core.tools.enviar_whatsapp", return_value="Informe a mensagem para enviar no WhatsApp. Mensagem não enviada."):
+            r = executar_ferramenta_estruturada("enviar_whatsapp", {"contato": "Dayane", "mensagem": "Oi"})
+        self.assertFalse(r["ok"])
+
+    def test_remoto_rate_limit_qr_loopback_e_controle_jarvis(self):
+        acoes = []
+        bridge = RemoteBridgeServer(
+            executar_comando_cb=lambda cmd: ("ok", "PC"),
+            host="127.0.0.1",
+            port=0,
+            token="tok_rl_123",
+            obter_servicos_cb=lambda: {"Cérebro (nuvem)": {"ativo": True, "detalhe": "NIM"}},
+            controle_jarvis_cb=lambda a: (acoes.append(a), {"ok": True, "resumo": "feito"})[1],
+        )
+        porta = bridge.iniciar()
+        base = f"http://127.0.0.1:{porta}"
+        try:
+            # QR (só loopback) traz o token no fragmento, nunca no caminho
+            with urllib.request.urlopen(f"{base}/qr", timeout=3) as resp:
+                self.assertIn("/qr.png", resp.read().decode("utf-8"))
+            with urllib.request.urlopen(f"{base}/qr.png", timeout=3) as resp:
+                self.assertTrue(resp.read().startswith(b"\x89PNG"))
+            h = {"Authorization": "Bearer tok_rl_123", "Content-Type": "application/json"}
+            with patch("core.remote_bridge.resumo_ambiente_leve", return_value={"janela": "X"}):
+                with urllib.request.urlopen(urllib.request.Request(f"{base}/status", headers=h), timeout=3) as resp:
+                    st = json.loads(resp.read().decode("utf-8"))
+            self.assertGreater(st["jarvis_ram_mb"], 0)
+            self.assertIn("Cérebro (nuvem)", st["servicos"])
+            req = urllib.request.Request(f"{base}/jarvis", data=b'{"acao":"reiniciar"}', headers=h, method="POST")
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
+            self.assertEqual(acoes, ["reiniciar"])
+            # 8 tokens errados -> 9ª tentativa recebe 429 (mesmo com token certo)
+            ruim = {"Authorization": "Bearer errado"}
+            for _ in range(8):
+                with self.assertRaises(urllib.error.HTTPError) as cx:
+                    urllib.request.urlopen(urllib.request.Request(f"{base}/status", headers=ruim), timeout=3)
+                self.assertEqual(cx.exception.code, 401)
+                cx.exception.close()
+            with self.assertRaises(urllib.error.HTTPError) as cx:
+                urllib.request.urlopen(urllib.request.Request(f"{base}/status", headers=h), timeout=3)
+            self.assertEqual(cx.exception.code, 429)
+            cx.exception.close()
+        finally:
+            bridge.parar()
+
+    def test_url_qr_leva_token_no_fragmento(self):
+        from core.remote_bridge import url_painel_com_token
+
+        url = url_painel_com_token("jrv_abc", porta=8765)
+        self.assertIn("/painel#t=jrv_abc", url)

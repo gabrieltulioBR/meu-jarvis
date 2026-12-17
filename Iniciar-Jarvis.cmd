@@ -5,4 +5,6 @@ if not exist ".venv\Scripts\pythonw.exe" (
  pause
  exit /b 1
 )
-start "" ".venv\Scripts\pythonw.exe" "main.py"
+rem Instancia unica: se ja estiver aberto, apenas traz a barra flutuante para frente.
+rem Falhas de boot ficam em logs\startup.log (e aparecem numa caixa de erro).
+start "" ".venv\Scripts\pythonw.exe" "jarvis_launcher.pyw"

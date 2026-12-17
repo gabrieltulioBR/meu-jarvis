@@ -22,12 +22,42 @@ from core.memory import (
 from core.tools.documents import resolver_caminho
 
 
+_PALAVRAS_PERGUNTA = re.compile(
+    r"^(?:qual|quais|quem|quando|onde|como|quanto|quantos|o que|me diga|pesquise|pesquisar|busque|procure)\b"
+    r"(?:\s+(?:é|e|são|sao|foi|o|a|os|as|na web|sobre))*\s*",
+    re.I,
+)
+
+
+def _ddg_text_resiliente(ddg, consulta: str) -> list:
+    """O DuckDuckGo devolve 'No results found' de forma intermitente: tenta variações antes de desistir."""
+    simples = _PALAVRAS_PERGUNTA.sub("", str(consulta or "")).strip(" ?.!") or consulta
+    # Obs.: não usar "wt-wt" — o backend Wikipedia do ddgs resolve wt.wikipedia.org (DNSError).
+    tentativas = [(consulta, "br-pt"), (simples, "br-pt"), (consulta, "us-en"), (simples, "us-en")]
+    vistas = set()
+    ultimo_erro = None
+    for q, regiao in tentativas:
+        if (q, regiao) in vistas:
+            continue
+        vistas.add((q, regiao))
+        try:
+            res = list(ddg.text(q, region=regiao, max_results=5))
+            if res:
+                return res
+        except Exception as exc:  # DDGSException/RatelimitException/TimeoutException
+            ultimo_erro = exc
+            time.sleep(0.6)
+    if ultimo_erro is not None:
+        raise ultimo_erro
+    return []
+
+
 def buscar_web_ddg(consulta, extrair_conteudo=False):
     try:
         from ddgs import DDGS
 
         ddg = DDGS()
-        resultados = list(ddg.text(consulta, region="br-pt", max_results=5))
+        resultados = _ddg_text_resiliente(ddg, consulta)
         if not resultados:
             return "Nenhum resultado encontrado na web."
         linhas = []
@@ -264,54 +294,114 @@ def buscar_texto_arquivos(termo, pasta="."):
     return f"Ocorrências de '{q}':\n" + "\n".join(linhas)
 
 
-def gerenciar_sistema_arquivos(operacao, local="desktop", nome="", conteudo=""):
+def gerenciar_sistema_arquivos(operacao, local="desktop", nome="", conteudo="", confirmar=""):
+    """Compat (retorna texto). O agente usa gerenciar_sistema_arquivos_estruturado (ok real)."""
+    return gerenciar_sistema_arquivos_estruturado(operacao, local, nome, conteudo, confirmar)["resumo"]
+
+
+def _escrever_verificado(caminho: str, conteudo: str) -> int:
+    """Grava UTF-8 e RELÊ o arquivo: só retorna se o conteúdo no disco bate com o pedido."""
+    pasta = os.path.dirname(caminho)
+    if pasta:
+        os.makedirs(pasta, exist_ok=True)
+    with open(caminho, "w", encoding="utf-8", newline="") as f:
+        f.write(conteudo or "")
+    with open(caminho, "r", encoding="utf-8", newline="") as f:
+        if f.read() != (conteudo or ""):
+            raise OSError(f"Verificação falhou: o conteúdo gravado em {caminho} não confere.")
+    return os.path.getsize(caminho)
+
+
+def gerenciar_sistema_arquivos_estruturado(operacao, local="desktop", nome="", conteudo="", confirmar=""):
+    """Operações de arquivo com contrato {ok, resumo, dados, proximo_passo} e ok VERIFICADO.
+
+    - Path traversal ('..') bloqueado.
+    - Destrutivo (apagar, ou criar_arquivo sobre arquivo existente) só com confirmar='SIM'.
+    - editar_arquivo guarda cópia '<arquivo>.bak' antes de sobrescrever.
+    """
+    operacao = str(operacao or "").strip().lower()
     caminho = resolver_caminho(local, nome)
+    confirmado = str(confirmar or "").strip().upper() == "SIM"
+
+    def r(ok, resumo, proximo="", **dados):
+        dados.setdefault("caminho", caminho)
+        dados.setdefault("operacao", operacao)
+        return _resposta_powershell(ok, resumo, dados=dados, proximo_passo=proximo)
+
     if not _caminho_permitido(caminho):
-        return f"Caminho não permitido (possível traversal via '..'): {caminho}"
+        return r(False, f"Caminho não permitido (possível traversal via '..'): {caminho}")
     try:
         if operacao == "criar_pasta":
             os.makedirs(caminho, exist_ok=True)
-            return f"Pasta criada em: {caminho}"
+            return r(os.path.isdir(caminho), f"Pasta criada em: {caminho}")
         if operacao == "criar_arquivo":
-            os.makedirs(os.path.dirname(caminho), exist_ok=True)
-            with open(caminho, "w", encoding="utf-8") as f:
-                f.write(conteudo or "")
+            if os.path.isfile(caminho) and os.path.getsize(caminho) > 0 and not confirmado:
+                return r(
+                    False,
+                    f"Arquivo já existe e NÃO foi alterado: {caminho}",
+                    "Peça confirmação ao usuário e repita com confirmar='SIM', ou use editar_arquivo.",
+                    confirmacao_necessaria=True,
+                )
+            tamanho = _escrever_verificado(caminho, conteudo)
             ext = os.path.splitext(caminho)[1].lower()
             if ext in (".html", ".htm"):
                 try:
                     os.startfile(caminho)
                 except OSError:
                     pass
-                return f"Página HTML criada e aberta no navegador: {caminho}"
+                return r(True, f"Página HTML criada e aberta no navegador: {caminho}", bytes=tamanho)
             if ext in (".txt", ".log"):
                 subprocess.Popen(["notepad.exe", caminho], shell=False)
-                return f"Arquivo criado e aberto em: {caminho}"
-            return f"Arquivo criado com sucesso em: {caminho}"
+                return r(True, f"Arquivo criado e aberto em: {caminho}", bytes=tamanho)
+            return r(True, f"Arquivo criado com sucesso em: {caminho} ({tamanho} bytes)", bytes=tamanho)
         if operacao == "editar_arquivo":
-            os.makedirs(os.path.dirname(caminho), exist_ok=True)
-            with open(caminho, "w", encoding="utf-8") as f:
-                f.write(conteudo or "")
-            return f"Arquivo editado em: {caminho} ({os.path.getsize(caminho)} bytes)"
+            backup = ""
+            if os.path.isfile(caminho):
+                backup = caminho + ".bak"
+                shutil.copy2(caminho, backup)
+            tamanho = _escrever_verificado(caminho, conteudo)
+            extra = f" (cópia anterior em {backup})" if backup else ""
+            return r(True, f"Arquivo editado em: {caminho} ({tamanho} bytes){extra}", bytes=tamanho, backup=backup)
         if operacao == "ler_arquivo":
+            if not os.path.isfile(caminho):
+                return r(False, f"Arquivo não encontrado: {caminho}")
             with open(caminho, "r", encoding="utf-8", errors="ignore") as f:
-                return f.read(1500)
+                texto = f.read(4000)
+            return r(True, texto if texto else "(arquivo vazio)", bytes=os.path.getsize(caminho))
         if operacao == "listar_pasta":
-            itens = os.listdir(caminho)[:30]
-            return f"Conteúdo de {caminho}: " + (", ".join(itens) if itens else "pasta vazia.")
+            try:
+                todos = os.listdir(caminho)
+            except (FileNotFoundError, NotADirectoryError):
+                return r(False, f"Pasta não encontrada: {caminho}")
+            itens = todos[:60]
+            mais = f" (+{len(todos) - 60} itens)" if len(todos) > 60 else ""
+            return r(True, f"Conteúdo de {caminho}: " + (", ".join(itens) if itens else "pasta vazia.") + mais, total=len(todos))
         if operacao == "apagar":
+            if not os.path.exists(caminho):
+                return r(False, f"Não encontrado (nada foi apagado): {caminho}")
+            if not confirmado:
+                tipo = "a pasta inteira" if os.path.isdir(caminho) else "o arquivo"
+                return r(
+                    False,
+                    f"Apagar {tipo} '{caminho}' exige confirmação. NADA foi apagado.",
+                    "Pergunte ao usuário; só repita com confirmar='SIM' se ele confirmar.",
+                    confirmacao_necessaria=True,
+                )
             if os.path.isdir(caminho):
                 shutil.rmtree(caminho)
-                return f"Pasta apagada: {caminho}"
-            if os.path.isfile(caminho):
+            else:
                 os.remove(caminho)
-                return f"Arquivo apagado: {caminho}"
-            return f"Não encontrado: {caminho}"
-        return f"Operação desconhecida: {operacao}"
+            ok = not os.path.exists(caminho)
+            return r(ok, f"{'Apagado' if ok else 'Falha ao apagar'}: {caminho}")
+        return r(False, f"Operação desconhecida: {operacao}")
     except PermissionError:
-        return (
+        return r(
+            False,
             f"Sem permissão do Windows para acessar '{caminho}' (WinError 5). "
-            "Abra Configurações & Voz e clique em 'Reiniciar como Administrador' (ou use Iniciar-Jarvis-Admin.cmd) para liberar acesso completo ao sistema."
+            "Abra Configurações & Voz e clique em 'Reiniciar como Administrador' (ou use Iniciar-Jarvis-Admin.cmd) para liberar acesso completo ao sistema.",
         )
+    except OSError as exc:
+        return r(False, f"Falha em {operacao} '{caminho}': {exc}")
 
 
 _PADROES_DESTRUTIVOS = re.compile(

@@ -2,6 +2,21 @@
 
 Data: 2026-12-16 | Fase: IMPLEMENTAÇÃO | Branch: master | Usuário: gabrieltulioBR
 
+## Sessão 2026-12-17 (tarde) — Boot limpo + painel remoto LAN (sem Telegram)
+Plano (marcar ao concluir):
+- [x] 1. `core/instancia_unica.py` (socket 127.0.0.1:47831 exclusivo + IPC SHOW), `jarvis_launcher.pyw` (startup.log + MessageBox + os._exit), `iniciar_jarvis.vbs`/`Iniciar-Jarvis.cmd` → launcher, `Parar-Jarvis.cmd`, `Inicializacao-Windows.cmd on|off` (atalho Startup agora → wscript vbs). Barra flutuante abre VISÍVEL; Studio só sob demanda. Dupla palma desarmada no boot (`wake_armar/wake_desarmar`, `stream(deve_parar=)`), sem saudação (opt-in `saudacao_boot`). UI: estados `executando` (azul pulsando) e `erro` (vermelho, 6 s).
+  - Validado real: janela 'J.A.R.V.I.S.' visível (508,42 520x54); 2ª instância só traz para frente; OPENBLAS_NUM_THREADS=1 derrubou Private de 598→116 MB (WS ~159 MB).
+- [x] 2. Online: nenhum torch/onnx/kokoro/piper/whisper importado (só find_spec). `garantir_ollama_servidor()` sobe `ollama serve` só offline; OLLAMA_MODELS=J:\IA\ollama_models (main.py + env User).
+- [x] 3. Tools: `executar_ferramenta` agora prefixa toda falha com "FALHOU (ok=false) … não afirme sucesso"; `gerenciar_sistema_arquivos_estruturado` (ok real com releitura, apagar/sobrescrever exigem confirmar='SIM', .bak no editar, ok=False em traversal/permissão/não encontrado); WhatsApp: ok só com "Mensagem enviada para '", recusa sem contato, card sem nome ≠ match, elemento_id exige nome exato. Skills: cache por mtime (índice ~60 tokens, corpo ≤650 chars).
+- [x] 4. `core/remote_bridge.py` reescrito: painel mobile com abas (Comando/Tela/PC), token no fragmento `#t=` do QR, rate-limit 8 falhas/5 min por IP (429), `/status` com RAM Jarvis/serviços/uptime, `/jarvis` encerrar|reiniciar, `/qr` só loopback, print reduzido (w=1600), 1 comando por vez (409). main.py: `_executar_comando_remoto`, `_servicos_remotos`, `_controle_jarvis_remoto`, `abrir_qr_remoto` (botão 📱 na barra). Telegram não sobe mais.
+- [x] 5. pytest: 72 passed / 6 failed (os mesmos 6 preexistentes: ai_worker, barge_in_offline, biometria_adaptativa, frentes_memoria multiframe, silero_vad, visao_direta facial); 8 testes novos em `TesteBootLimpoERemoto`. Teste de erro do enviar_comando ajustado para estado "erro".
+  - Real (a): launcher → janela 'J.A.R.V.I.S.' visível, 2ª instância só traz para frente, startup.log ok, sem bip/escuta no boot.
+  - Real (b): NVIDIA NIM (origem=NVIDIA, 6,4 s) chamou `gerenciar_sistema_arquivos` → arquivo criado e conferido no disco → removido.
+  - Real (c): painel 200, /status 401 sem token/errado, 200 com token (RAM Jarvis), /screenshot JPEG 113 KB, /qr.png 200 loopback e 403 via LAN, /comando NIM 10,5 s, /jarvis callback. No app real: 📱 liga a porta 8765 em 0.0.0.0, LAN = http://192.168.0.197:8765/painel.
+  - Real (d): Jarvis RSS 175 MB / private 117 MB (antes do fix OpenBLAS: private 598 MB); WebView2 6 filhos ~479 MB RSS (com memória compartilhada).
+  - Extra: `pesquisar_web` resiliente (4 variações; "wt-wt" quebrava o backend Wikipedia com DNSError) → 5/6 consultas reais ok; falha vira "FALHOU (ok=false)". CSS: `.icon-btn[hidden]` (o "Parar fala" ficava sempre visível).
+- Pendente do usuário: rodar `Liberar-Firewall-Remoto.cmd` (UAC) — sem regra de entrada para o Python 3.12 do venv o celular não conecta.
+
 ## Sessão 2026-12-17 — Finalização uso diário 8 GB (Híbrido Leve)
 - `preferencias.json` agora ignorado (`git rm --cached`, arquivo local mantido: voz=rapida, voice_auth=false); modelo em `preferencias.example.json`. Fallback de voz no código já era `"rapida"` (`main.py` `padrao`).
 - Híbrido Leve: com internet `_escolher_fila` retorna só nuvem (NVIDIA NIM preferida via `Cerebro(provedor_preferido="NVIDIA")`, Groq Whisper `language="pt"`, Edge `pt-BR-FranciscaNeural`); Ollama só entra na fila offline e é descarregado da RAM quando a internet volta (`_on_rede` em `_iniciar`) e no `fechar()`.

@@ -778,7 +778,10 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
 
     nome_contato, texto_msg = separar_contato_e_mensagem(contato, mensagem)
     if not texto_msg:
-        return "Informe a mensagem para enviar no WhatsApp."
+        return "Informe a mensagem para enviar no WhatsApp. Mensagem não enviada."
+    if not str(nome_contato or "").strip():
+        # Sem nome não há como conferir o destinatário exato: nunca envia "para quem estiver aberto".
+        return "Informe o nome exato do contato do WhatsApp. Mensagem não enviada por segurança."
 
     # Consulta rápida ao CRM local para resolver apelidos cadastrados (ex.: "Diane" -> "Dayane")
     if nome_contato and elemento_id is None:
@@ -799,7 +802,13 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
             mapa = obter_mapa_som_atual()
             item_som = mapa.get(int(elemento_id))
             if item_som:
-                nome_card = (item_som.get("nome") or nome_contato or f"#{elemento_id}").strip()
+                nome_card = str(item_som.get("nome") or "").strip()
+                if nome_contato and _norm(nome_card) != _norm(nome_contato):
+                    # Card do Set-of-Mark sem nome ou com nome diferente: nunca clica/envia.
+                    return (
+                        f"O elemento [{elemento_id}] é '{nome_card or 'sem nome'}', não '{nome_contato}'. "
+                        "Mensagem não enviada por segurança."
+                    )
                 mover_mouse_real(item_som["x"], item_som["y"], rotulo=f"JARVIS • [{elemento_id}]", duration=0.28)
                 pyautogui.click(item_som["x"], item_som["y"])
                 time.sleep(0.4)
@@ -927,8 +936,8 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
             )
 
         cx, cy = int(card["x"]), int(card["y"])
-        nome_card = (card.get("nome") or nome_contato).strip()
-        if _norm(nome_card) != _norm(nome_contato):
+        nome_card = str(card.get("nome") or "").strip()  # card sem nome NUNCA conta como match
+        if not nome_card or _norm(nome_card) != _norm(nome_contato):
             # Contato encontrado por busca mas não é match exato: pede confirmação em vez de fingir que enviou
             return (
                 f"Encontrei '{nome_card}' no WhatsApp, mas você pediu '{nome_contato}'. "

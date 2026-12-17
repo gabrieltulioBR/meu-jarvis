@@ -1,6 +1,14 @@
+import os
+
+# RAM (8 GB): o OpenBLAS do numpy reserva ~480 MB de commit (1 buffer por núcleo) só no import.
+# O Jarvis não faz álgebra pesada — 1 thread derruba o commit de ~520 MB para ~40 MB.
+# Precisa vir ANTES de qualquer import que puxe numpy.
+for _var_blas in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var_blas, "1")
+os.environ.setdefault("OLLAMA_MODELS", r"J:\IA\ollama_models")
+
 import ctypes
 import json
-import os
 import random
 import re
 import sys
@@ -441,6 +449,14 @@ class Cerebro:
         if esta_online():
             return [*onda1, *onda2]
         ollama_url, _, _ = self._config_provedor("Ollama")
+        if "pytest" not in sys.modules:
+            # Offline de verdade: sobe `ollama serve` sob demanda (modelos em J:\IA\ollama_models).
+            try:
+                from core.brain_pool import garantir_ollama_servidor
+
+                garantir_ollama_servidor(ollama_url)
+            except Exception:
+                pass
         modelos_local = descobrir_modelos_ollama(ollama_url)
         # Se o Ollama local nao estiver respondendo na porta padrão, pula a onda
         # local imediatamente (sem backoff/timeout longo) e segue direto para os
@@ -1297,9 +1313,12 @@ class JarvisAPI:
             on_voz_rejeitada=self._voz_rejeitada,
             on_fallback_facial=self._fallback_facial_pos_voz,
         )
-        # Detector de wake por dupla palma (maos-livres): armado no boote pelo _iniciar().
-        # Pausado enquanto o microfone esta aberto ou a TTS esta tocando; rearma apos a resposta falada.
+        # Detector de wake por dupla palma (maos-livres): DESARMADO no boot.
+        # Só arma quando o usuário clica em "Armar" no btnWake (wake_armar). Nada de
+        # escuta/bip em segundo plano sem pedido explícito. Pausado enquanto o
+        # microfone esta aberto ou a TTS esta tocando; rearma apos a resposta falada.
         self._wake_thread = None
+        self._wake_armado = threading.Event()
         self._wake_pausar = threading.Event()
         self._prefs = ROOT / "preferencias.json"
         modos = self._modos()
@@ -1865,10 +1884,14 @@ class JarvisAPI:
             log_aviso("wake_double_clap", "sounddevice nao instalado; detector de wake por dupla palma desativado.")
             return
 
+        def _deve_parar():
+            return self._stop.is_set() or not self._wake_armado.is_set() or self._wake_pausar.is_set()
+
         detector = DoubleClapDetector()
-        while not self._stop.is_set():
+        while not self._stop.is_set() and self._wake_armado.is_set():
             if self._wake_pausar.is_set():
-                self._wake_pausar.wait()
+                # Espera em fatias curtas: desarmar/fechar o app encerra a thread em <0,5 s.
+                self._stop.wait(0.4)
                 continue
             try:
 
@@ -1884,13 +1907,17 @@ class JarvisAPI:
                     device=None,
                     on_event=lambda ev: _ao_double_clap() if ev == "double-clap" else None,
                     stop_after_event=True,
+                    deve_parar=_deve_parar,
                 )
             except Exception as exc:
                 log_erro("wake_double_clap", "Erro no detector de dupla palma", exc)
-                self._stop.wait(1.0)
+                # Microfone indisponível: desarma em vez de ficar tentando para sempre.
+                self._wake_armado.clear()
+                self._js("aviso", "Dupla palma desligada: microfone indisponível.")
+                break
 
     def _rearmar_wake_detector(self):
-        """Fecha o microfone (se ainda aberto) e rearma o detector de dupla palma."""
+        """Fecha o microfone (se ainda aberto) e volta a escutar palmas — só se o usuário armou."""
         try:
             if self._voice.mic_ativo:
                 self.alternar_microfone(False)
@@ -1902,20 +1929,34 @@ class JarvisAPI:
         """Retorna o estado do detector de wake para o botao btnWake."""
         return {
             "ok": True,
-            "armado": bool(self._wake_thread is not None and self._wake_thread.is_alive()),
+            "armado": bool(self._wake_armado.is_set() and self._wake_thread is not None and self._wake_thread.is_alive()),
             "pausado": bool(self._wake_pausar.is_set()),
             "mic_ativo": bool(self._voice.mic_ativo),
         }
 
-    def wake_pausar(self):
-        """Pausa o detector de dupla palma (nao escuta ate ser rearmado)."""
-        self._wake_pausar.set()
+    def wake_armar(self):
+        """Arma o detector de dupla palma (somente por clique explícito do usuário)."""
+        self._wake_pausar.clear()
+        self._wake_armado.set()
+        if self._wake_thread is None or not self._wake_thread.is_alive():
+            self._wake_thread = threading.Thread(target=self._loop_detector_wake, name="jarvis-wake-detector", daemon=True)
+            self._wake_thread.start()
+        self._js("wakeArmado", True)
         return self.wake_status()
 
-    def wake_rearmar(self):
-        """Rearma o detector de dupla palma (retorna a escuta de fundo)."""
-        self._rearmar_wake_detector()
+    def wake_desarmar(self):
+        """Desliga o detector de dupla palma e libera o microfone."""
+        self._wake_armado.clear()
+        self._js("wakeArmado", False)
         return self.wake_status()
+
+    def wake_pausar(self):
+        """Compat: pausar agora desarma de verdade (fecha o stream do microfone)."""
+        return self.wake_desarmar()
+
+    def wake_rearmar(self):
+        """Compat: rearmar = armar explicitamente."""
+        return self.wake_armar()
 
     # --- WORKSPACE STUDIO (KANBAN, ROTINAS, FINANÇAS, AGENDA, KEEP, QR REMOTO) ---
     def workspace_resumo(self):
@@ -1970,16 +2011,13 @@ class JarvisAPI:
         """Gera QR Code PNG em data URL para abrir o Painel Remoto direto pela câmera do celular."""
         import base64
         import io
-        import qrcode
-        from core.remote_bridge import descobrir_enderecos_remotos
+        from core.remote_bridge import gerar_qr_png, url_painel_com_token
 
         porta = int(os.getenv("JARVIS_REMOTE_PORT", "8765"))
-        ends = descobrir_enderecos_remotos(porta=porta)
-        url = ends.get("tailscale") or ends.get("lan") or ends.get("local")
-        buf = io.BytesIO()
-        qrcode.make(url).save(buf, format="PNG")
-        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-        return {"ok": True, "url": url, "data_url": f"data:image/png;base64,{b64}"}
+        tok = os.getenv("JARVIS_REMOTE_TOKEN", "").strip()
+        url_qr = url_painel_com_token(tok, porta=porta)  # token no fragmento #t= (não trafega no HTTP)
+        b64 = base64.b64encode(gerar_qr_png(url_qr)).decode("ascii")
+        return {"ok": True, "url": url_qr.split("#", 1)[0], "data_url": f"data:image/png;base64,{b64}"}
 
     def _persistir_pref_campo(self, **campos):
         try:
@@ -2556,6 +2594,7 @@ class JarvisAPI:
                 )
             self._ia.historico = self._ia.historico[-12:]
         inicio = time.perf_counter()
+        erro_ui = ""
         try:
             self._sair = False
             self._js("aviso", "")
@@ -2642,8 +2681,9 @@ class JarvisAPI:
             log_erro("main.processar", f"Erro ao processar comando '{str(texto)[:140]}'", exc)
             if self._voice.turno_ativo(turno_id):
                 self._js("progressoAcao", "")          # nunca deixa "Analisando seu pedido…" travado na UI
-                self._js("estado", "idle")
                 msg = sanitizar_segredos(str(exc)) or type(exc).__name__
+                erro_ui = msg
+                self._js("estado", "erro", f"Falha: {msg}")  # indicador vermelho; volta a "Pronto" em 6 s
                 self._js("aviso", f"Falha ao processar o pedido • {msg}")
                 self._js("mensagem", "jarvis", f"Falha ao processar o pedido • {msg}")
                 self._rearmar_wake_detector()           # dupla palma nunca travada, mesmo em erro
@@ -2653,7 +2693,7 @@ class JarvisAPI:
                 self._processando = max(0, self._processando - 1)
                 if self._processando == 0:
                     self._comando_em_curso = ""
-            if self._voice.turno_ativo(turno_id):
+            if self._voice.turno_ativo(turno_id) and not erro_ui:
                 self._voice.repouso()
 
     def _aquecer_memoria_nuvem_se_vazio(self):
@@ -2773,25 +2813,96 @@ class JarvisAPI:
             self._window.destroy()
 
     def _iniciar_bridge_remoto_se_ativo(self):
+        # Controle remoto = painel web na LAN/Tailscale (core/remote_bridge.py). Telegram NÃO é iniciado.
         if self._acesso_remoto and self._remote_bridge is None:
-            from core.remote_bridge import RemoteBridgeServer
+            from core.remote_bridge import RemoteBridgeServer, garantir_ou_rotacionar_token_remoto
 
-            self._remote_bridge = RemoteBridgeServer(
-                executar_comando_cb=lambda cmd: self._ia.responder(cmd, self._ferramenta),
-                obter_estado_cb=lambda: self._voice.estado_atual,
-            )
-            self._remote_bridge.iniciar()
-        if self._telegram_bridge is None:
+            garantir_ou_rotacionar_token_remoto(rotacionar=False)
             try:
-                from core.telegram_bridge import TelegramBridge, telegram_configurado
+                self._remote_bridge = RemoteBridgeServer(
+                    executar_comando_cb=self._executar_comando_remoto,
+                    obter_estado_cb=lambda: self._voice.estado_atual,
+                    obter_servicos_cb=self._servicos_remotos,
+                    controle_jarvis_cb=self._controle_jarvis_remoto,
+                )
+                porta = self._remote_bridge.iniciar()
+                log_evento("remote", f"Painel remoto ativo na porta {porta} (bind {self._remote_bridge.host}).")
+            except OSError as exc:
+                self._remote_bridge = None
+                log_erro("remote", "Não foi possível abrir a porta do painel remoto", exc)
+                self._js("aviso", "Painel remoto: porta ocupada")
 
-                if telegram_configurado():
-                    self._telegram_bridge = TelegramBridge(
-                        executar_comando_cb=lambda cmd: self._ia.responder(cmd, self._ferramenta)[0]
-                    )
-                    self._telegram_bridge.iniciar()
-            except Exception:
-                pass
+    def _executar_comando_remoto(self, comando):
+        """Comando vindo do celular: roda o agente com tools, mostra progresso na barra e no chat (sem falar no PC)."""
+        self._js("mensagem", "user", f"📱 {comando}", "Remoto")
+        self._estado("pensando")
+        try:
+            resposta, origem = self._ia.responder(
+                comando,
+                self._ferramenta,
+                on_progresso=lambda m: self._js("progressoAcao", m),
+            )
+        except Exception as exc:
+            msg = sanitizar_segredos(str(exc)) or type(exc).__name__
+            self._js("estado", "erro", f"Remoto: {msg}")
+            return f"Falha ao processar: {msg}", "Erro"
+        self._js("progressoAcao", "")
+        self._js("mensagem", "jarvis", resposta, f"Remoto • {origem}")
+        self._estado("idle")
+        return resposta, origem
+
+    def _servicos_remotos(self):
+        """Resumo dos serviços do Jarvis para o painel do celular."""
+        try:
+            online = status_rede() == "online"
+        except Exception:
+            online = False
+        return {
+            "Cérebro (nuvem)": {"ativo": online, "detalhe": "NVIDIA NIM → Groq" if online else "offline (Ollama sob demanda)"},
+            "Barra flutuante": {"ativo": bool(self._window is not None), "detalhe": "visível" if self._flutuante_visivel else "oculta"},
+            "Microfone": {"ativo": bool(self._voice.mic_ativo), "detalhe": "aberto" if self._voice.mic_ativo else "fechado"},
+            "Dupla palma": {"ativo": bool(self._wake_armado.is_set()), "detalhe": "armada" if self._wake_armado.is_set() else "desligada"},
+            "Voz (TTS)": {"ativo": True, "detalhe": str(self._voice.modo)},
+            "Painel remoto": {"ativo": self._remote_bridge is not None, "detalhe": f"porta {getattr(self._remote_bridge, 'port', '-')}"},
+        }
+
+    def _controle_jarvis_remoto(self, acao):
+        """Encerrar/reiniciar pedido pelo celular. Responde antes e age 0,8 s depois (a resposta HTTP chega)."""
+        if acao == "reiniciar":
+            pyw = ROOT / ".venv" / "Scripts" / "pythonw.exe"
+            exe = str(pyw if pyw.is_file() else sys.executable)
+            try:
+                import subprocess
+
+                subprocess.Popen(
+                    [exe, str(ROOT / "jarvis_launcher.pyw"), "--aguardar-lock", "40"],
+                    cwd=str(ROOT),
+                    creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                    close_fds=True,
+                )
+            except OSError as exc:
+                return {"ok": False, "resumo": f"Não consegui agendar o reinício: {exc}"}
+            resumo = "Reiniciando o J.A.R.V.I.S. (volta em ~15 s)."
+        else:
+            resumo = "Encerrando o J.A.R.V.I.S. no PC."
+        log_evento("remote", f"Pedido remoto: {acao}")
+        threading.Timer(0.8, self.fechar).start()
+        return {"ok": True, "resumo": resumo}
+
+    def abrir_qr_remoto(self):
+        """Botão 📱: liga o painel remoto (se preciso) e abre o QR com token na tela do PC."""
+        if not self._acesso_remoto or self._remote_bridge is None:
+            self.hub_alternar_remoto(True)
+        if self._remote_bridge is None:
+            return {"ok": False, "mensagem": "Painel remoto não iniciou (porta ocupada?). Veja logs/erros.log."}
+        import webbrowser
+
+        from core.remote_bridge import descobrir_enderecos_remotos
+
+        porta = self._remote_bridge.port
+        webbrowser.open(f"http://127.0.0.1:{porta}/qr")
+        ends = descobrir_enderecos_remotos(porta=porta)
+        return {"ok": True, "lan": ends.get("lan"), "tailscale": ends.get("tailscale")}
 
     def _iniciar(self):
         import keyboard
@@ -2825,16 +2936,16 @@ class JarvisAPI:
             teclado_studio = keyboard.add_hotkey("ctrl+shift+j", lambda: self.abrir_studio("chats"))
         except Exception:
             teclado_studio = None
-        # Wake por dupla palma: escuta RMS em segundo plano (sem gravar, sem Groq, sem resposta de ambiente)
-        # ate detectar dupla palma, entao abre o microfone. Pausa durante gravacao + TTS e rearma apos a resposta.
-        self._wake_thread = threading.Thread(target=self._loop_detector_wake, name="jarvis-wake-detector", daemon=True)
-        self._wake_thread.start()
-        # Saudacao rapida ao abrir: audio curto (Edge TTS), microfone continua
-        # desligado e detector de dupla palma ja armado pelo loop acima.
+        # Boot silencioso: microfone OFF, dupla palma DESARMADA (só arma pelo btnWake → wake_armar),
+        # sem saudação falada a menos que o usuário peça ("saudacao_boot": true em preferencias.json).
+        self._estado("idle")
+        self._js("wakeArmado", False)
         try:
-            self._voice.falar("Olá Gabriel, pronto para ajudar.")
-        except Exception:
+            if json.loads(self._prefs.read_text("utf-8")).get("saudacao_boot"):
+                self._voice.falar("Olá Gabriel, pronto para ajudar.")
+        except (OSError, ValueError, AttributeError):
             pass
+        log_evento("boot", f"Interface pronta (pid={os.getpid()}).")
         proxima = 0
         proxima_reconciliacao = time.monotonic() + 60
         ultimo = 0
@@ -2982,7 +3093,19 @@ def criar_janela_studio(api, *, oculta=False, secao="chats"):
     return win
 
 
-def iniciar():
+def iniciar(lock=None):
+    """Sobe o J.A.R.V.I.S. com instância única e a barra flutuante VISÍVEL.
+
+    ``lock``: InstanciaUnica já adquirida pelo launcher (jarvis_launcher.pyw). Se None,
+    adquire aqui; se outra instância já roda, pede para ela mostrar a barra e sai.
+    """
+    from core.instancia_unica import InstanciaUnica, pedir_para_mostrar
+
+    if lock is None:
+        lock = InstanciaUnica()
+        if not lock.adquirir():
+            pedir_para_mostrar()
+            return False
     inicializar_logs(ativar_faulthandler=True)
     from core.icon_gen import definir_app_id_windows, gerar_icone_jarvis
 
@@ -2991,19 +3114,28 @@ def iniciar():
     try:
         pref = json.loads((ROOT / "preferencias.json").read_text("utf-8"))
         if pref.get("modo_admin") and not eh_admin():
+            lock.liberar()  # a instância elevada precisa adquirir o lock
             if elevar_para_admin(__file__):
-                return
+                return True
+            if not lock.adquirir():
+                return False
     except (OSError, ValueError):
         pass
     api = JarvisAPI()
     api._modo_app_principal = True
-    # Barra flutuante pronta (oculta) no topo + Janela principal de Chat & Workspace aberta em foco
-    criar_janela(api, oculta=True)
-    criar_janela_studio(api, oculta=False)
+    api._lock_instancia = lock
+    # Barra flutuante VISÍVEL no topo. O Studio (chat completo) só abre sob demanda
+    # (botão/Ctrl+Shift+J) — economiza um renderer WebView2 (~60-90 MB) no boot.
+    criar_janela(api, oculta=False)
+    lock.escutar(lambda: api._entrar_modo_flutuante(expandir_foco=False))
     try:
-        webview.start(api._iniciar, icon=str(ico_path))
-    except TypeError:
-        webview.start(api._iniciar)
+        try:
+            webview.start(api._iniciar, icon=str(ico_path))
+        except TypeError:
+            webview.start(api._iniciar)
+    finally:
+        lock.liberar()
+    return True
 
 
 if __name__ == "__main__":

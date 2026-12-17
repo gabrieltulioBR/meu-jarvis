@@ -453,7 +453,7 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "gerenciar_sistema_arquivos",
-            "description": "Cria pastas/arquivos, lê, lista, edita ou apaga itens.",
+            "description": "Cria pastas/arquivos, lê, lista, edita ou apaga itens. local = desktop/documentos/downloads ou caminho absoluto. apagar e sobrescrever arquivo existente com criar_arquivo exigem confirmar='SIM' (só após o usuário confirmar).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -461,6 +461,7 @@ TOOLS_SCHEMA = [
                     "local": {"type": "string"},
                     "nome": {"type": "string"},
                     "conteudo": {"type": "string"},
+                    "confirmar": {"type": "string", "description": "'SIM' somente se o usuário confirmou a ação destrutiva."},
                 },
                 "required": ["operacao", "local"],
             },
@@ -1553,7 +1554,8 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
                 mensagem=args.get("mensagem", ""),
                 elemento_id=args.get("elemento_id"),
             )
-            ok = "Nenhuma mensagem foi enviada" not in res and "não enviada" not in res
+            # Checagem POSITIVA: só é sucesso se a tool confirmou o envio. Qualquer outro texto = falha.
+            ok = str(res).startswith("Mensagem enviada para '")
             dica = "" if ok else "Chame inspecionar_janela_ativa(set_of_mark=True) para identificar o ID do contato na tela."
             return resposta_estruturada(ok, res, proximo_passo=dica)
 
@@ -1625,7 +1627,8 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
 
         if nome == "pesquisar_web":
             res = _buscar_web_ddg(args.get("consulta", ""), extrair_conteudo=bool(args.get("extrair_conteudo", False)))
-            return resposta_estruturada(not res.startswith("Erro na busca"), res)
+            # Sucesso só com resultados reais ("- título: …"); "Nenhum resultado"/erro = ok=False.
+            return resposta_estruturada(str(res).startswith("- "), res)
 
         if nome == "executar_git_gh":
             res = executar_git_gh(args.get("comando", ""))
@@ -1668,13 +1671,16 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
             return resposta_estruturada(True, buscar_no_pc(args.get("termo", "")))
 
         if nome == "gerenciar_sistema_arquivos":
-            res = gerenciar_sistema_arquivos(
-                args.get("operacao", ""),
-                local=args.get("local", "desktop"),
+            from core.tools.web_system import gerenciar_sistema_arquivos_estruturado
+
+            # ok vem da operação REAL (releitura/existência verificada), nunca presumido.
+            return gerenciar_sistema_arquivos_estruturado(
+                args.get("operacao") or args.get("acao") or "",
+                local=args.get("local") or args.get("caminho") or "desktop",
                 nome=args.get("nome", ""),
                 conteudo=args.get("conteudo", ""),
+                confirmar=args.get("confirmar", ""),
             )
-            return resposta_estruturada(True, res)
 
         if nome == "enviar_email":
             anexo = args.get("anexo", "")
@@ -2239,6 +2245,11 @@ def executar_ferramenta(nome, args=None, on_shutdown=None):
             "texto": dados.get("texto") or res["resumo"],
             "proximo_passo": res["proximo_passo"],
         }
-    if not res["ok"] and res["proximo_passo"]:
-        return f"{res['resumo']} ({res['proximo_passo']})"
+    if not res["ok"]:
+        # Honestidade: o modelo SEMPRE recebe a falha explícita e não pode dizer que executou.
+        dica = f" Próximo passo: {res['proximo_passo']}" if res.get("proximo_passo") else ""
+        return (
+            f"FALHOU (ok=false) — a ação '{nome}' NÃO foi concluída. Diga isso ao usuário, não afirme sucesso. "
+            f"Detalhe: {res['resumo']}{dica}"
+        )
     return res["resumo"]

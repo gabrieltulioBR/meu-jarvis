@@ -7,6 +7,8 @@
   let wakeAtivo = false;
 let wakeMenuAberto = false;
   let estadoAtual = "idle";
+  let ultimoErro = "";
+  let estadoErroTimer = null;
   let movimentoAtual = "vivo";
   let chamadaEstado = "idle";
   let chamadaInicioMs = 0;
@@ -52,10 +54,19 @@ let wakeMenuAberto = false;
       if (statusText) statusText.textContent = "Preparando voz…";
       if (miniLabel) miniLabel.textContent = "VOZ";
       if (btnStop) btnStop.hidden = false;
+    } else if (estadoAtual === "erro") {
+      if (statusText) statusText.textContent = ultimoErro || "Erro — veja o aviso";
+      if (miniLabel) miniLabel.textContent = "ERRO";
+      if (btnStop) btnStop.hidden = true;
+    } else if (estadoAtual === "executando") {
+      const passo = passosAoVivo.length ? passosAoVivo[passosAoVivo.length - 1] : "Executando ação…";
+      if (statusText) statusText.textContent = passo;
+      if (miniLabel) miniLabel.textContent = "EXECUTANDO";
+      if (btnStop) btnStop.hidden = true;
     } else if (estadoAtual === "pensando") {
       const ultimoPasso = passosAoVivo.length ? passosAoVivo[passosAoVivo.length - 1] : "Analisando…";
       if (statusText) statusText.textContent = ultimoPasso;
-      if (miniLabel) miniLabel.textContent = "AGINDO";
+      if (miniLabel) miniLabel.textContent = "PENSANDO";
       if (btnStop) btnStop.hidden = true;
     } else if (estadoAtual === "ouvindo" || micAtivo) {
       if (statusText) statusText.textContent = wakeAtivo ? "Aguardando 'Jarvis'" : "Ouvindo";
@@ -94,22 +105,36 @@ let wakeMenuAberto = false;
       passosAoVivo.push(msg);
       if (passosAoVivo.length > 10) passosAoVivo.shift();
     }
+    // Passo de ferramenta durante o turno: indicador muda de "pensando" para "executando".
+    if (estadoAtual === "pensando") {
+      estadoAtual = "executando";
+      body.classList.remove("estado-pensando");
+      body.classList.add("estado-executando");
+    }
     if (statusText) statusText.textContent = msg;
     window.aviso(msg.slice(0, 44));
     renderPassosHUD();
   };
 
-  window.estado = function(nome) {
+  window.estado = function(nome, detalhe) {
     estadoAtual = nome || "idle";
+    if (estadoErroTimer) { clearTimeout(estadoErroTimer); estadoErroTimer = null; }
     if (estadoAtual === "pensando" && !passosAoVivo.length) {
       passosAoVivo = ["Analisando seu pedido…"];
     } else if (estadoAtual === "idle") {
       passosAoVivo = [];
+    } else if (estadoAtual === "erro") {
+      ultimoErro = String(detalhe || "").trim().slice(0, 60);
+      passosAoVivo = [];
+      // Erro fica visível por 6 s e volta para "Pronto" sozinho.
+      estadoErroTimer = setTimeout(() => { if (estadoAtual === "erro") window.estado("idle"); }, 6000);
     }
     body.classList.remove(
       "estado-idle",
       "estado-ouvindo",
       "estado-pensando",
+      "estado-executando",
+      "estado-erro",
       "estado-gerando",
       "estado-falando"
     );
@@ -316,11 +341,33 @@ let wakeMenuAberto = false;
           setTimeout(() => { badge.hidden = true; }, 2500);
         }
       } catch (e) { /* status indisponível */ }
-    } else if (acao === "pausar") {
-      try { await api().wake_pausar(); } catch (e) { /* ignorar */ }
-    } else if (acao === "rearmar") {
-      try { await api().wake_rearmar(); } catch (e) { /* ignorar */ }
+    } else if (acao === "pausar" || acao === "desarmar") {
+      try { await api().wake_desarmar(); } catch (e) { /* ignorar */ }
+    } else if (acao === "rearmar" || acao === "armar") {
+      try { await api().wake_armar(); } catch (e) { /* ignorar */ }
     }
+  };
+
+  // Botão 📱: liga o painel remoto e abre o QR Code (com token) no navegador do PC.
+  window.abrirQrRemoto = async function() {
+    if (!api()) return;
+    window.aviso("Abrindo QR do controle remoto…");
+    try {
+      const r = await api().abrir_qr_remoto();
+      window.aviso(r && r.ok ? `Celular: ${r.lan || r.tailscale || "QR aberto"}` : (r && r.mensagem) || "Falha no painel remoto");
+    } catch (e) {
+      window.estado("erro", "Painel remoto falhou");
+    }
+  };
+
+  // Indicador visual do detector de dupla palma (aceso só quando armado pelo usuário).
+  window.wakeArmado = function(armado) {
+    const btn = document.getElementById("btnWake");
+    if (btn) {
+      btn.classList.toggle("ativo", Boolean(armado));
+      btn.setAttribute("aria-pressed", String(Boolean(armado)));
+    }
+    window.aviso(armado ? "Dupla palma armada" : "");
   };
 
   function atualizarRelogioChamada() {

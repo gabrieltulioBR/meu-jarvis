@@ -61,7 +61,7 @@
       </svg>
     </button>
 
-    <button id="btnWake" class="icon-btn btn-wake" onclick="window.ativarWakeDuplaPalma()" title="Wake por dupla palma: status / pausar / rearmar">
+    <button id="btnWake" class="icon-btn btn-wake" onclick="window.ativarWakeDuplaPalma()" title="Dupla palma (desligada por padrão): armar / desligar">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
         <path d="M10 22a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2z"></path>
         <path d="M20 22a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2z"></path>
@@ -70,12 +70,19 @@
       </svg>
     </button>
 
-    <!-- MENU WAKE: status / pausar / rearmar (abre ao clicar no btnWake) -->
+    <!-- MENU WAKE: dupla palma fica DESLIGADA no boot; só arma por clique aqui -->
     <div id="wakeMenu" class="wake-menu" hidden>
-      <div class="wake-item" onclick="window.wakeAcao('status')">Status do wake</div>
-      <div class="wake-item" onclick="window.wakeAcao('pausar')">Pausar detector</div>
-      <div class="wake-item" onclick="window.wakeAcao('rearmar')">Rearmar detector</div>
+      <div class="wake-item" onclick="window.wakeAcao('status')">Status da dupla palma</div>
+      <div class="wake-item" onclick="window.wakeAcao('armar')">Armar dupla palma</div>
+      <div class="wake-item" onclick="window.wakeAcao('desarmar')">Desligar dupla palma</div>
     </div>
+
+    <button id="btnRemoto" class="icon-btn" onclick="window.abrirQrRemoto()" title="Controlar pelo celular (abre o QR Code)">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6" y="2" width="12" height="20" rx="2"></rect>
+        <line x1="11" y1="18" x2="13" y2="18"></line>
+      </svg>
+    </button>
 
     <button id="btnHud" class="icon-btn" onclick="window.toggleHUD()" title="Ver o que está acontecendo ao vivo">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">

@@ -128,14 +128,28 @@ def _parse_skill(arq: Path) -> dict | None:
     return meta
 
 
+_CACHE_SKILLS: dict = {}
+
+
 def listar_skills(base_dir=None) -> list[dict]:
+    """Lista skills com cache por mtime: o disco só é relido quando algum SKILL.md muda."""
     pasta = garantir_skills_padrao(base_dir)
+    arquivos = sorted(pasta.glob("*/SKILL.md"))
+    try:
+        assinatura = tuple((str(a), a.stat().st_mtime_ns) for a in arquivos)
+    except OSError:
+        assinatura = None
+    chave = str(pasta)
+    if assinatura is not None and _CACHE_SKILLS.get(chave, (None,))[0] == assinatura:
+        return list(_CACHE_SKILLS[chave][1])
     itens = []
-    for arq in sorted(pasta.glob("*/SKILL.md")):
+    for arq in arquivos:
         s = _parse_skill(arq)
         if s:
             itens.append(s)
-    return itens
+    if assinatura is not None:
+        _CACHE_SKILLS[chave] = (assinatura, itens)
+    return list(itens)
 
 
 def criar_skill(nome: str, descricao: str, instrucoes: str, gatilhos="", base_dir=None) -> dict:

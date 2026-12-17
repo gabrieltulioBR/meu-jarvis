@@ -240,6 +240,56 @@ def descarregar_ollama_ram(base_url="http://127.0.0.1:11434/v1") -> list[str]:
     return liberados
 
 
+_OLLAMA_START = {"ts": 0.0}
+
+
+def garantir_ollama_servidor(base_url="http://127.0.0.1:11434/v1", espera_s: float = 8.0) -> bool:
+    """Sobe `ollama serve` SOB DEMANDA (só no fallback offline), com modelos em J:\\IA\\ollama_models.
+
+    Nunca é chamado com internet: a fila online não tem Ollama. Cooldown de 60 s entre
+    tentativas para não martelar o disco se o Ollama não estiver instalado.
+    """
+    import shutil
+    import subprocess
+
+    raiz = _raiz_ollama(base_url)
+    try:
+        with urllib.request.urlopen(f"{raiz}/api/version", timeout=0.35) as resp:
+            resp.read()
+        return True
+    except Exception:
+        pass
+    agora = time.monotonic()
+    if _OLLAMA_START["ts"] and agora - _OLLAMA_START["ts"] < 60.0:
+        return False
+    _OLLAMA_START["ts"] = agora
+    exe = shutil.which("ollama") or os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe")
+    if not os.path.exists(exe):
+        return False
+    env = dict(os.environ)
+    env.setdefault("OLLAMA_MODELS", r"J:\IA\ollama_models")
+    env.setdefault("OLLAMA_KEEP_ALIVE", "90s")
+    try:
+        subprocess.Popen(
+            [exe, "serve"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError:
+        return False
+    limite = time.monotonic() + float(espera_s)
+    while time.monotonic() < limite:
+        try:
+            with urllib.request.urlopen(f"{raiz}/api/version", timeout=0.5) as resp:
+                resp.read()
+            return True
+        except Exception:
+            time.sleep(0.4)
+    return False
+
+
 def _ram_total_gb() -> float:
     try:
         import psutil
