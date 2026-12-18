@@ -175,15 +175,34 @@ _FUNCOES = {
 }
 
 
+_NOME_INTERNO = {
+    "jarvis_abrir_app": "abrir_app",
+    "jarvis_fechar_app": "fechar_app",
+    "jarvis_enviar_whatsapp": "enviar_whatsapp",
+}
+
+
 def chamar_tool(nome, args):
+    from core.hooks import post_tool_use, pre_tool_use
+
     fn = _FUNCOES.get(nome)
     if fn is None:
         return {"content": [{"type": "text", "text": f"Tool desconhecida: {nome}"}], "isError": True}
+    args = args if isinstance(args, dict) else {}
+    interno = _NOME_INTERNO.get(nome, nome)
+    if interno == "enviar_whatsapp" and not (
+        str(args.get("contato") or "").strip() and str(args.get("mensagem") or "").strip()
+    ):
+        return {"content": [{"type": "text", "text": "Informe contato e mensagem."}], "isError": True}
+    veredito = pre_tool_use(interno, args)
+    if not veredito.get("permitir", True):
+        return {"content": [{"type": "text", "text": str(veredito.get("motivo") or "Bloqueado.")}], "isError": True}
     try:
-        ok, texto = fn(args or {})
+        ok, texto = fn(args)
     except Exception as exc:
         ok, texto = False, f"Erro em {nome}: {exc}"
-    return {"content": [{"type": "text", "text": str(texto)}], "isError": not ok}
+    saida = post_tool_use(nome, args, {"resumo": str(texto)})
+    return {"content": [{"type": "text", "text": saida["resumo"]}], "isError": not ok}
 
 
 def tratar(msg):

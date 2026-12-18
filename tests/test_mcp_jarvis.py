@@ -81,6 +81,28 @@ class TesteServidorMCP(unittest.TestCase):
         nomes = {t["name"] for t in resp[1]["result"]["tools"]}
         self.assertEqual(nomes, FERRAMENTAS_ESPERADAS)
 
+    def test_whatsapp_sem_mensagem_e_bloqueado_antes_de_agir(self):
+        resp = self._sessao(
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {"name": "jarvis_enviar_whatsapp", "arguments": {"contato": "Ana", "mensagem": ""}},
+                }
+            ]
+        )
+        self.assertTrue(resp[0]["result"]["isError"])
+
+    def test_saida_da_memoria_e_sanitizada(self):
+        import mcp_jarvis_server as srv
+
+        srv._FUNCOES["jarvis_memoria"] = lambda a: (True, "cpf 123.456.789-09 chave gsk_abcdefghij1234")
+        res = srv.chamar_tool("jarvis_memoria", {"acao": "buscar", "texto": "x"})
+        texto = res["content"][0]["text"]
+        self.assertNotIn("123.456.789-09", texto)
+        self.assertNotIn("gsk_abcdefghij1234", texto)
+
     def test_metodo_desconhecido(self):
         resp = self._sessao([{"jsonrpc": "2.0", "id": 7, "method": "nao/existe"}])
         self.assertEqual(resp[0]["error"]["code"], -32601)
