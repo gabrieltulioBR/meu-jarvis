@@ -736,17 +736,16 @@ def arquivar_e_limpar_banco_antigo(manter_episodios=40) -> dict:
     return {"ok": True, "tamanho_mb": st["tamanho_mb"], "mensagem": f"Registros antigos limpos. Banco atual: {st['tamanho_mb']:.2f} MB."}
 
 
-def resumo_para_prompt(consulta="", max_chars=900):
-    """Injeta fatos permanentes + memórias relevantes via FTS5 de forma compacta (~150 tokens)."""
+def coletar_memoria_para_prompt(consulta=""):
+    """Fontes de memória do banco já separadas em itens: (fatos, memorias, episodios). Sem formatação nem teto."""
     init_db()
-    blocos = []
     with _conectar() as conn:
-        fatos = conn.execute(
-            "SELECT categoria, chave, valor FROM fatos_usuario ORDER BY id DESC LIMIT 12"
-        ).fetchall()
-        if fatos:
-            itens_f = "; ".join(f"{k} ({cat}): {v}" for cat, k, v in fatos)
-            blocos.append(f"FATOS PERMANENTES DO USUÁRIO: {itens_f}")
+        fatos = [
+            f"{k} ({cat}): {v}"
+            for cat, k, v in conn.execute(
+                "SELECT categoria, chave, valor FROM fatos_usuario ORDER BY id DESC LIMIT 12"
+            ).fetchall()
+        ]
 
         relevantes = []
         q_fts = _limpar_query_fts(consulta)
@@ -770,16 +769,23 @@ def resumo_para_prompt(consulta="", max_chars=900):
                 if len(relevantes) >= 6:
                     break
 
-        if relevantes:
-            blocos.append("MEMÓRIAS RECENTES/RELEVANTES: " + " | ".join(relevantes))
+        episodios = [
+            f"[{d}] {r[:110]}"
+            for d, r in conn.execute("SELECT data_dia, resumo FROM episodios_resumo ORDER BY id DESC LIMIT 2").fetchall()
+        ]
+    return fatos, relevantes, episodios
 
-        episodios = conn.execute(
-            "SELECT data_dia, resumo FROM episodios_resumo ORDER BY id DESC LIMIT 2"
-        ).fetchall()
-        if episodios:
-            ep_txt = " | ".join(f"[{d}] {r[:110]}" for d, r in episodios)
-            blocos.append(f"SESSÕES RECENTES: {ep_txt}")
 
+def resumo_para_prompt(consulta="", max_chars=900):
+    """Injeta fatos permanentes + memórias relevantes via FTS5 de forma compacta (~150 tokens)."""
+    fatos, relevantes, episodios = coletar_memoria_para_prompt(consulta)
+    blocos = []
+    if fatos:
+        blocos.append(f"FATOS PERMANENTES DO USUÁRIO: {'; '.join(fatos)}")
+    if relevantes:
+        blocos.append("MEMÓRIAS RECENTES/RELEVANTES: " + " | ".join(relevantes))
+    if episodios:
+        blocos.append(f"SESSÕES RECENTES: {' | '.join(episodios)}")
     if not blocos:
         return ""
     texto = "\n" + "\n".join(blocos) + "\n"

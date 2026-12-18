@@ -7,6 +7,10 @@ Tabelas no mesmo `jarvis_memory.db`:
 Cada vez que a mesma relação reaparece, o `peso` da aresta sobe (reforço de uso).
 Consultas andam até `max_saltos` pelo grafo, ordenadas por peso, e incrementam
 `acessos` dos nós ativados. Falhas nunca propagam: o Cerebro segue sem grafo.
+
+Higiene (Fase 3): o peso decai suavemente com o tempo (meia-vida `MEIA_VIDA_DIAS`), tem teto
+(`PESO_MAX`), o grafo tem teto de nós (`MAX_NOS`, podado pelos de menor valor) e nós genéricos/ruído
+("teste", "coisa", "algo"...) nunca entram nem aparecem no contexto.
 """
 from __future__ import annotations
 
@@ -26,6 +30,10 @@ def _db_path() -> str:
 
 NO_USUARIO = "Gabriel"
 _MAX_NOME = 60
+MEIA_VIDA_DIAS = 60.0   # a cada 60 dias sem reforço o peso cai pela metade
+PESO_MAX = 50.0         # teto: evita que um fato antigo domine para sempre
+PESO_PISO = 0.25        # abaixo disso a aresta "esqueceu" e é podada
+MAX_NOS = 400           # teto de nós; acima disso poda os de menor valor
 _inicializados: set[str] = set()
 
 
@@ -71,6 +79,36 @@ def _sem_acento(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", str(s).lower()) if not unicodedata.combining(c))
 
 
+_RUIDO = frozenset(
+    {
+        "teste", "testes", "testando", "coisa", "coisas", "algo", "alguma", "algum", "alguem", "nada", "tudo",
+        "isso", "isto", "aquilo", "esse", "essa", "este", "esta", "aquele", "aquela", "ele", "ela", "eles", "elas",
+        "aqui", "ali", "la", "ai", "qualquer", "bagulho", "negocio", "treco", "lance", "troço", "troco", "lixo",
+        "xxx", "aaa", "asdf", "blabla", "ok", "sim", "nao", "talvez", "outro", "outra", "mesmo", "mesma",
+    }
+)
+_ARTIGOS = frozenset({"o", "a", "os", "as", "um", "uma", "uns", "umas", "de", "do", "da", "dos", "das", "e", "que"})
+
+
+def eh_ruido(nome) -> bool:
+    """True para nós genéricos que só poluem o grafo ("teste", "uma coisa", "algo", "123")."""
+    base = _sem_acento(nome)
+    tokens = re.findall(r"[a-z0-9]+", base)
+    if len(base.strip()) < 2 or not tokens:
+        return True
+    if all(t.isdigit() for t in tokens):
+        return True
+    return all(t in _RUIDO or t in _ARTIGOS for t in tokens)
+
+
+def _peso_efetivo(peso, atualizado_em, agora) -> float:
+    """Peso com decaimento exponencial suave pela idade da última atualização (<1 min: sem decaimento)."""
+    idade_s = max(0.0, float(agora) - float(atualizado_em or 0.0))
+    if idade_s < 60.0:
+        return float(peso)
+    return float(peso) * 0.5 ** (idade_s / (MEIA_VIDA_DIAS * 86400.0))
+
+
 def _upsert_no(conn: sqlite3.Connection, nome: str, tipo: str, agora: float) -> int:
     row = conn.execute("SELECT id FROM grafo_nos WHERE nome = ?", (nome,)).fetchone()
     if row:
@@ -87,28 +125,79 @@ def registrar_relacao(origem, relacao, destino, tipo_origem="entidade", tipo_des
     o, r, d = _limpar_nome(origem), _limpar_nome(relacao).lower().replace(" ", "_"), _limpar_nome(destino)
     if not (o and r and d) or o.lower() == d.lower():
         return {"ok": False, "peso": 0}
+    if (o != NO_USUARIO and eh_ruido(o)) or (d != NO_USUARIO and eh_ruido(d)):
+        return {"ok": False, "peso": 0}
     agora = time.time()
     try:
         conn = _conectar()
         try:
             oid = _upsert_no(conn, o, tipo_origem, agora)
             did = _upsert_no(conn, d, tipo_destino, agora)
+            ant = conn.execute(
+                "SELECT peso, atualizado_em FROM grafo_arestas WHERE origem_id=? AND relacao=? AND destino_id=?",
+                (oid, r, did),
+            ).fetchone()
+            # Reforço sobre o peso já decaído, com teto: +1 por reaparição, nunca cresce sem limite.
+            peso = 1 if not ant else round(min(PESO_MAX, _peso_efetivo(ant[0], ant[1], agora) + 1.0), 3)
             conn.execute(
                 """INSERT INTO grafo_arestas (origem_id, relacao, destino_id, peso, atualizado_em)
-                   VALUES (?, ?, ?, 1, ?)
+                   VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT(origem_id, relacao, destino_id)
-                   DO UPDATE SET peso = peso + 1, atualizado_em = excluded.atualizado_em""",
-                (oid, r, did, agora),
+                   DO UPDATE SET peso = excluded.peso, atualizado_em = excluded.atualizado_em""",
+                (oid, r, did, peso, agora),
             )
-            peso = conn.execute(
-                "SELECT peso FROM grafo_arestas WHERE origem_id=? AND relacao=? AND destino_id=?", (oid, r, did)
-            ).fetchone()[0]
+            if conn.execute("SELECT COUNT(*) FROM grafo_nos").fetchone()[0] > MAX_NOS:
+                _podar(conn, agora, MAX_NOS)
             conn.commit()
             return {"ok": True, "peso": peso}
         finally:
             conn.close()
     except Exception:
         return {"ok": False, "peso": 0}
+
+
+def _podar(conn: sqlite3.Connection, agora: float, max_nos: int) -> int:
+    """Remove ruído, arestas esquecidas, órfãos e, se ainda passar do teto, os nós de menor valor (nunca o usuário)."""
+    removidos = 0
+    nos = {r[0]: (r[1], r[2] or 0) for r in conn.execute("SELECT id, nome, acessos FROM grafo_nos")}
+    protegido = {i for i, (n, _a) in nos.items() if n.lower() == NO_USUARIO.lower()}
+    apagar = {i for i, (n, _a) in nos.items() if i not in protegido and eh_ruido(n)}
+    arestas = conn.execute("SELECT origem_id, relacao, destino_id, peso, atualizado_em FROM grafo_arestas").fetchall()
+    esquecidas = [(o, r, d) for o, r, d, p, t in arestas if _peso_efetivo(p, t, agora) < PESO_PISO]
+    conn.executemany("DELETE FROM grafo_arestas WHERE origem_id=? AND relacao=? AND destino_id=?", esquecidas)
+    set_esq = set(esquecidas)
+    vivas = [a for a in arestas if (a[0], a[1], a[2]) not in set_esq]
+    com_aresta = {a[0] for a in vivas} | {a[2] for a in vivas}
+    apagar |= {i for i in nos if i not in protegido and i not in com_aresta}
+    restantes = [i for i in nos if i not in apagar]
+    if len(restantes) > max_nos:
+        valor = {i: nos[i][1] * 0.1 for i in restantes}
+        for o, _r, d, p, t in vivas:
+            ef = _peso_efetivo(p, t, agora)
+            for i in (o, d):
+                valor[i] = max(valor.get(i, 0.0), ef) + nos.get(i, ("", 0))[1] * 0.1
+        candidatos = sorted((i for i in restantes if i not in protegido), key=lambda i: valor.get(i, 0.0))
+        alvo = max(1, int(max_nos * 0.9))  # histerese: poda até 90% para não podar a cada gravação
+        apagar |= set(candidatos[: max(0, len(restantes) - alvo)])
+    for i in apagar:
+        conn.execute("DELETE FROM grafo_arestas WHERE origem_id=? OR destino_id=?", (i, i))
+        conn.execute("DELETE FROM grafo_nos WHERE id=?", (i,))
+        removidos += 1
+    return removidos
+
+
+def podar_grafo(max_nos=None) -> int:
+    """Poda manual/periódica (ruído, esquecidos, excesso). Retorna quantos nós saíram; nunca propaga erro."""
+    try:
+        conn = _conectar()
+        try:
+            n = _podar(conn, time.time(), int(max_nos or MAX_NOS))
+            conn.commit()
+            return n
+        finally:
+            conn.close()
+    except Exception:
+        return 0
 
 
 # (regex sobre texto sem acento/minúsculo, relação, tipo do destino). Valor para no primeiro conector.
@@ -145,7 +234,7 @@ def extrair_e_salvar_texto(texto) -> int:
     for padrao, rel, tipo in _PADROES:
         for m in re.finditer(padrao, t):
             valor = _limpar_nome(m.group(m.lastindex or 1))
-            if len(valor) >= 2 and valor not in ("isso", "aquilo", "nada", "muito", "um pouco"):
+            if len(valor) >= 2 and valor not in ("muito", "um pouco") and not eh_ruido(valor):
                 achados.add((rel, valor, tipo))
     for m in _RE_POSSE.finditer(t):
         coisa = _limpar_nome(m.group(1)).replace(" ", "_")
@@ -177,7 +266,12 @@ def consultar_contexto_grafo(consulta, max_saltos=2, limite=8):
     except Exception:
         return "", []
     try:
-        nos = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT id, nome, tipo FROM grafo_nos")}
+        agora_q = time.time()
+        nos = {
+            r[0]: (r[1], r[2])
+            for r in conn.execute("SELECT id, nome, tipo FROM grafo_nos")
+            if r[1].lower() == NO_USUARIO.lower() or not eh_ruido(r[1])
+        }
         if not nos:
             return "", []
         sementes = set()
@@ -197,11 +291,14 @@ def consultar_contexto_grafo(consulta, max_saltos=2, limite=8):
             marcas = ",".join("?" * len(fronteira))
             ids = list(fronteira)
             linhas = conn.execute(
-                f"""SELECT origem_id, relacao, destino_id, peso FROM grafo_arestas
+                f"""SELECT origem_id, relacao, destino_id, peso, atualizado_em FROM grafo_arestas
                     WHERE origem_id IN ({marcas}) OR destino_id IN ({marcas})
                     ORDER BY peso DESC LIMIT 40""",
                 ids + ids,
             ).fetchall()
+            linhas = sorted(
+                ((o, rel, d, _peso_efetivo(p, t, agora_q)) for o, rel, d, p, t in linhas), key=lambda x: -x[3]
+            )
             nova = set()
             for o, rel, d, peso in linhas:
                 outro = d if o in fronteira else o

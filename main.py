@@ -100,7 +100,7 @@ from core.tools import (
 )
 from core.voice import WAKE, VoiceEngine
 
-from core.cerebro import erros as _cerebro_erros, intencao as _cerebro_intencao, prompt as _cerebro_prompt, saida as _cerebro_saida
+from core.cerebro import erros as _cerebro_erros, intencao as _cerebro_intencao, memoria_prompt as _cerebro_memoria, prompt as _cerebro_prompt, saida as _cerebro_saida
 from core.cerebro.intencao import (  # noqa: F401  (nomes antigos de main continuam válidos)
     _GATILHOS_CONTEXTO_TELA,
     _MAX_PROVEDORES_ANTI_MENTIRA,
@@ -140,16 +140,9 @@ def elevar_para_admin(script_path=None) -> bool:
         return False
 
 
-def prompt(consulta=""):
-    bloco_mente = ""
-    try:
-        from core.persona import ler_mente_para_prompt
-
-        m = ler_mente_para_prompt(max_chars=1100)
-        if m:
-            bloco_mente = f"\n[MENTE VIVA & SENSO DE HUMOR PRÓPRIO (mente_jarvis/)]\n{m}\n"
-    except Exception:
-        pass
+def prompt(consulta="", memoria=None):
+    """System prompt: regras fixas primeiro; depois só o que varia. `memoria` = bloco já montado por
+    `montar_bloco_memoria` (ponto único de memória, com orçamento fixo); se omitido, é montado aqui."""
     bloco_skill = ""
     try:
         from core.skills import selecionar_skill_para_prompt
@@ -164,9 +157,11 @@ def prompt(consulta=""):
         bloco_manifesto = gerar_manifesto()
     except Exception:
         pass
+    if memoria is None:
+        memoria, _nos = _cerebro_memoria.montar_bloco_memoria(consulta)
     # Regras fixas primeiro (cache de prefixo dos provedores); tudo que varia vem depois (core/cerebro/prompt.py).
     return _cerebro_prompt.montar_system_prompt(
-        [bloco_mente, bloco_manifesto, bloco_skill, resumo_para_prompt(consulta=consulta)]
+        [bloco_manifesto, bloco_skill, memoria]
     )
 
 
@@ -510,11 +505,9 @@ class Cerebro:
         t = normalizar(WAKE.sub("", str(texto or ""))).strip(" ,.!?")
         if not _RE_CONFIRMACAO_CURTA.match(t):
             return ""
-        hist = (
-            self.cache_sessao.ultimas_mensagens(limite_turnos=6, max_chars=6000)
-            if self.cache_sessao.total_turnos
-            else list(self.historico[-6:])
-        )
+        hist = self.historico_para_prompt(limite_turnos=6, max_chars=6000)
+        while hist and self._eh_aviso_sessao(hist[-1]):  # avisos de interrupção não escondem o pedido de confirmação
+            hist = hist[:-1]
         if not hist or hist[-1].get("role") != "assistant":
             return ""
         if not _RE_PEDIU_CONFIRMACAO.search(str(hist[-1].get("content") or "")):
@@ -523,6 +516,29 @@ class Cerebro:
             if m.get("role") == "user" and str(m.get("content") or "").strip():
                 return str(m["content"]).strip()[:600]
         return ""
+
+    _PREFIXOS_AVISO_SESSAO = ("[Interrompido pelo usuário", "[Turno anterior interrompido")
+
+    @classmethod
+    def _eh_aviso_sessao(cls, msg) -> bool:
+        return str((msg or {}).get("content") or "").startswith(cls._PREFIXOS_AVISO_SESSAO)
+
+    def historico_para_prompt(self, limite_turnos=16, max_chars=14000):
+        """ÚNICA leitura do histórico que vai ao modelo: o cache da sessão quando existe; senão o espelho `historico`."""
+        if self.cache_sessao.total_turnos:
+            return self.cache_sessao.ultimas_mensagens(limite_turnos=limite_turnos, max_chars=max_chars)
+        return list(self.historico[-int(limite_turnos):])
+
+    def registrar_aviso_sessao(self, texto):
+        """Grava um aviso (ex.: '[Interrompido pelo usuário após dizer: ...]') nos DOIS armazenamentos.
+        Antes só ia para `historico`, que o `responder` ignora assim que o cache da sessão tem turnos —
+        o modelo nunca via o aviso. Agora `historico_para_prompt` o devolve sempre."""
+        msg = str(texto or "").strip()
+        if not msg:
+            return
+        self.cache_sessao.adicionar("assistant", msg, tag="aviso_sessao")
+        self.historico.append({"role": "assistant", "content": msg})
+        self.historico = self.historico[-12:]
 
     # --- delegados para core/cerebro/ (mantêm a interface pública e os nomes antigos) ---
     _eh_erro_429 = staticmethod(_cerebro_erros.eh_erro_429)
@@ -609,24 +625,16 @@ class Cerebro:
             origem_voz=bool(origem_voz),
             hud_flutuante=bool(hud_flutuante),
         )
-        sys_prompt = prompt(consulta=texto)
+        # Memória: UM ponto de entrada com orçamento fixo (mente, fatos, memórias, grafo, experiências, sessões).
         try:
-            from core.memoria_grafo import consultar_contexto_grafo
-
-            _resumo_grafo, _nos_grafo = consultar_contexto_grafo(texto, max_saltos=2, limite=8)
-            if _resumo_grafo:
-                sys_prompt += f"\n[MEMÓRIA EM GRAFO (associações reforçadas pelo uso)]\n{_resumo_grafo}\n"
-            if _nos_grafo:
-                self._emitir_evento(
-                    "memoria", {"nos": [n["nome"] for n in _nos_grafo], "conexoes": len(_nos_grafo)}
-                )
+            bloco_memoria, nos_grafo = _cerebro_memoria.montar_bloco_memoria(texto)
         except Exception:
-            pass
+            bloco_memoria, nos_grafo = "", []
+        sys_prompt = prompt(consulta=texto, memoria=bloco_memoria)
+        if nos_grafo:
+            self._emitir_evento("memoria", {"nos": [n["nome"] for n in nos_grafo], "conexoes": len(nos_grafo)})
         if plano_cog.get("diretriz"):
             sys_prompt += "\n" + plano_cog["diretriz"]
-        exp_bloco = buscar_experiencias_relevantes(texto, limite=2)
-        if exp_bloco:
-            sys_prompt += exp_bloco
         if pedido_doc:
             sys_prompt += (
                 "\nINSTRUÇÃO DE DOCUMENTO LONGO/ABNT: Gere o conteúdo COMPLETO e extenso "
@@ -641,7 +649,7 @@ class Cerebro:
         except Exception:
             pass
 
-        hist_recente = self.cache_sessao.ultimas_mensagens(limite_turnos=16, max_chars=14000) if self.cache_sessao.total_turnos else self.historico[-12:]
+        hist_recente = self.historico_para_prompt(limite_turnos=16, max_chars=14000)
         img_limpa = str(imagem_usuario_b64 or "").strip()
         if img_limpa.startswith("data:image/"):
             url_img_usr = img_limpa
@@ -2593,20 +2601,9 @@ class JarvisAPI:
             self._processando += 1
             self._comando_em_curso = texto[:220]
             if trecho_interrompido:
-                self._ia.historico.append(
-                    {
-                        "role": "assistant",
-                        "content": f'[Interrompido pelo usuário após dizer: "{trecho_interrompido}"]',
-                    }
-                )
+                self._ia.registrar_aviso_sessao(f'[Interrompido pelo usuário após dizer: "{trecho_interrompido}"]')
             elif cmd_anterior:
-                self._ia.historico.append(
-                    {
-                        "role": "assistant",
-                        "content": f'[Turno anterior interrompido pelo usuário enquanto processava: "{cmd_anterior}"]',
-                    }
-                )
-            self._ia.historico = self._ia.historico[-12:]
+                self._ia.registrar_aviso_sessao(f'[Turno anterior interrompido pelo usuário enquanto processava: "{cmd_anterior}"]')
         inicio = time.perf_counter()
         erro_ui = ""
         try:
@@ -2631,16 +2628,19 @@ class JarvisAPI:
                 self._estado("pensando")
                 self._js("progressoAcao", "Analisando seu pedido…")
                 ctx_sky = self._skydive.obter_contexto_vivo() if (self._skydive and self._skydive.ativo) else None
-                _contador_passos = {"n": 0}
+                _ferramentas_reais = {"n": 0}  # só execuções reais de ferramenta; mensagens de progresso NÃO contam
+
+                def _executor_contado(nome_f, args_f):
+                    _ferramentas_reais["n"] += 1
+                    return self._ferramenta(nome_f, args_f)
 
                 def _on_progresso(m):
-                    _contador_passos["n"] += 1
                     self._js("progressoAcao", m)
                     self._js("aviso", m)
 
                 resposta, origem = self._ia.responder(
                     texto,
-                    self._ferramenta,
+                    _executor_contado,
                     cancel_evt=cancel_evt,
                     imagem_usuario_b64=img_str or None,
                     contexto_skydive=ctx_sky,
@@ -2652,7 +2652,7 @@ class JarvisAPI:
                     from core.reflexao_pos_tarefa import registrar_licao_se_relevante
 
                     registrar_licao_se_relevante(
-                        texto, _contador_passos["n"], ok=origem not in ("Sem conexão", "erro"), detalhe_falha=origem
+                        texto, _ferramentas_reais["n"], ok=True, detalhe_falha=origem, origem=origem
                     )
                 except Exception:
                     pass

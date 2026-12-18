@@ -92,3 +92,66 @@ def test_extracao_ptbr(grafo):
 def test_extracao_ignora_texto_sem_fato_e_longo(grafo):
     assert grafo.extrair_e_salvar_texto("abre o bloco de notas") == 0
     assert grafo.extrair_e_salvar_texto("eu gosto de x " * 100) == 0
+
+
+# --- Fase 3: higiene do grafo (ruído, decaimento, teto de nós) ---
+
+
+def test_nos_genericos_nao_entram_no_grafo(grafo):
+    for ruim in ("teste", "coisa", "algo", "uma coisa", "123", "Isso"):
+        assert grafo.registrar_relacao("Gabriel", "gosta_de", ruim)["ok"] is False
+    assert grafo.registrar_relacao("Gabriel", "gosta_de", "Café")["ok"] is True
+    assert grafo.extrair_e_salvar_texto("eu gosto de teste e moro em algo") == 0
+
+
+def test_ruido_antigo_some_da_consulta_e_da_poda(grafo):
+    conn = sqlite3.connect(mem.DB_PATH)
+    grafo._conectar().close()
+    conn.execute("INSERT INTO grafo_nos (nome, tipo, acessos, atualizado_em) VALUES ('coisa','entidade',0,1)")
+    conn.execute("INSERT INTO grafo_nos (nome, tipo, acessos, atualizado_em) VALUES ('Jarvis','entidade',0,1)")
+    conn.execute("INSERT INTO grafo_arestas VALUES (2, 'usa', 1, 5, strftime('%s','now'))")
+    conn.commit()
+    conn.close()
+    resumo, nos = grafo.consultar_contexto_grafo("jarvis")
+    assert "coisa" not in resumo and all(n["nome"] != "coisa" for n in nos)
+    assert grafo.podar_grafo() >= 1
+    conn = sqlite3.connect(mem.DB_PATH)
+    assert conn.execute("SELECT COUNT(*) FROM grafo_nos WHERE nome='coisa'").fetchone()[0] == 0
+    conn.close()
+
+
+def test_peso_decai_com_o_tempo_e_reforco_parte_do_peso_decaido(grafo):
+    import time
+
+    grafo.registrar_relacao("Gabriel", "gosta_de", "Python")
+    velho = time.time() - 60 * 86400  # uma meia-vida atrás
+    conn = sqlite3.connect(mem.DB_PATH)
+    conn.execute("UPDATE grafo_arestas SET peso = 8, atualizado_em = ?", (velho,))
+    conn.commit()
+    conn.close()
+    r = grafo.registrar_relacao("Gabriel", "gosta_de", "Python")
+    assert 4.9 < r["peso"] < 5.1  # 8 * 0.5 + 1
+
+
+def test_peso_tem_teto(grafo):
+    conn = sqlite3.connect(mem.DB_PATH)
+    grafo._conectar().close()
+    grafo.registrar_relacao("Gabriel", "gosta_de", "Python")
+    conn.execute("UPDATE grafo_arestas SET peso = 999")
+    conn.commit()
+    conn.close()
+    assert grafo.registrar_relacao("Gabriel", "gosta_de", "Python")["peso"] == grafo.PESO_MAX
+
+
+def test_teto_de_nos_poda_os_de_menor_valor_e_preserva_usuario(grafo, monkeypatch):
+    monkeypatch.setattr(grafo, "MAX_NOS", 10)
+    for i in range(30):
+        for _ in range(1 + (i % 5)):
+            grafo.registrar_relacao("Gabriel", "gosta_de", f"Item{i:02d}x")
+    conn = sqlite3.connect(mem.DB_PATH)
+    total = conn.execute("SELECT COUNT(*) FROM grafo_nos").fetchone()[0]
+    nomes = {r[0] for r in conn.execute("SELECT nome FROM grafo_nos")}
+    conn.close()
+    assert total <= 10
+    assert "Gabriel" in nomes
+    assert "Item29x" in nomes or "Item24x" in nomes  # os de peso alto/recentes sobrevivem

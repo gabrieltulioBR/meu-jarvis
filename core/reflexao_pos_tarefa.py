@@ -9,12 +9,29 @@ from __future__ import annotations
 
 LIMIAR_PASSOS_REFLEXAO = 3
 
+# Origens devolvidas por Cerebro.responder que NÃO são sucesso:
+ORIGENS_FALHA = frozenset({"Sem conexão", "Sem tool", "erro"})   # tarefa não foi cumprida -> lição de falha
+ORIGENS_IGNORADAS = frozenset({"Cancelado"})                      # decisão do usuário, não lição nenhuma
 
-def registrar_licao_se_relevante(tarefa: str, passos_executados: int, ok: bool, detalhe_falha: str = "") -> bool:
-    """Grava uma lição curta só quando a tarefa foi custosa (>= LIMIAR passos) ou falhou. Retorna se gravou."""
+
+def registrar_licao_se_relevante(
+    tarefa: str, passos_executados: int, ok: bool, detalhe_falha: str = "", origem: str = ""
+) -> bool:
+    """Grava uma lição curta só quando a tarefa foi custosa (>= LIMIAR passos) ou falhou. Retorna se gravou.
+
+    `passos_executados` = ferramentas REAIS executadas (nunca mensagens de progresso). Se `origem` vier
+    de `Cerebro.responder`: "Cancelado" não gera lição; "Sem tool"/"Sem conexão"/"erro" são sempre falha,
+    mesmo que o chamador tenha passado ok=True.
+    """
     tarefa_s = str(tarefa or "").strip()
     if not tarefa_s:
         return False
+    origem_s = str(origem or "").strip()
+    if origem_s in ORIGENS_IGNORADAS:
+        return False
+    if origem_s in ORIGENS_FALHA:
+        ok = False
+        detalhe_falha = detalhe_falha or origem_s
     custosa = int(passos_executados or 0) >= LIMIAR_PASSOS_REFLEXAO
     if ok and not custosa:
         return False
