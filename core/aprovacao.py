@@ -2,8 +2,9 @@
 
 Modos:
 - "sensiveis" (padrão): pede confirmação só para ações sensíveis — enviar WhatsApp, apagar ou
-  sobrescrever arquivo, comando PowerShell destrutivo, git que publica/descarta trabalho.
-  Abrir/fechar app, print e consultas rodam direto.
+  sobrescrever arquivo, e PowerShell/git que não seja comprovadamente consulta (allowlist de
+  leitura: Get-*, Select-Object, git status/log/diff, gh pr list...). Abrir/fechar app, print e
+  consultas rodam direto.
 - "perguntar": pede confirmação para toda ferramenta da lista sensível, mesmo não destrutiva.
 - "chat": aprovado para o chat atual (o card "Só neste chat").
 - "tudo": acesso total, nunca pergunta.
@@ -18,12 +19,51 @@ FERRAMENTAS_COM_APROVACAO = frozenset(
     {"enviar_whatsapp", "executar_powershell", "gerenciar_sistema_arquivos", "executar_git_gh"}
 )
 
-_GIT_SENSIVEL = re.compile(
-    r"\b(?:push|reset\s+--hard|clean\s+-[a-z]*f|branch\s+-D|rebase|filter-branch|"
-    r"checkout\s+--\s|restore\b|rm\b|stash\s+(?:drop|clear)|tag\s+-d|"
-    r"pr\s+(?:merge|close)|repo\s+delete|release\s+delete)",
+# ALLOWLIST (não denylist): só roda sem perguntar o que é comprovadamente leitura. Qualquer
+# comando fora destas listas — ou com encadeamento, subexpressão, redirecionamento ou código
+# codificado — pede confirmação no modo "sensiveis".
+_PS_LEITURA = re.compile(
+    r"^(?:get-[a-z]+|select-object|where-object|sort-object|measure-object|group-object|"
+    r"format-(?:table|list|wide)|out-string|convertto-(?:json|csv)|test-path|test-connection|"
+    r"resolve-path|select-string|split-path|join-path|hostname|whoami|ipconfig|systeminfo|"
+    r"tasklist|ping|nslookup|ls|dir|gci|gps|gsv|cat|type|pwd)$",
     re.I,
 )
+# Get-* que NÃO são leitura pura (baixam/executam/abrem sessão ou credencial).
+_PS_GET_PERIGOSO = re.compile(r"^get-(?:credential|clipboard)$", re.I)
+_PS_PERIGO_SINTAXE = re.compile(r"[;&`>]|\$\(|@\(|\{|\|\||-enc|-encodedcommand|\binvoke-|\biex\b|\bstart-", re.I)
+
+_GIT_LEITURA = re.compile(
+    r"^git\s+(?:status|log|diff|show|blame|shortlog|describe|rev-parse|ls-files|ls-tree|"
+    r"remote(?:\s+-v|\s+show\b.*)?|branch(?:\s+(?:-a|-r|-v|-vv|--list|--show-current|--contains\s+\S+))*|"
+    r"tag(?:\s+(?:-l|--list)\b.*)?|stash\s+list|reflog(?:\s+show)?|config\s+--(?:get|list)\b.*)(?:\s|$)"
+    r"|^gh\s+(?:(?:pr|issue|run|release|repo|workflow)\s+(?:list|view|status|diff|checks)|auth\s+status)(?:\s|$)",
+    re.I,
+)
+_GIT_PERIGO_SINTAXE = re.compile(r"[;&|`>]|\$\(", re.I)
+# Alterações de config/branch disfarçadas dentro de um comando de "leitura".
+_GIT_ESCRITA_EMBUTIDA = re.compile(r"\s(?:-d|-D|-m|-M|--delete|--move|--set-upstream-to|--unset|--add)\b")
+
+
+def _powershell_so_leitura(cmd: str) -> bool:
+    c = cmd.strip()
+    if not c or _PS_PERIGO_SINTAXE.search(c):
+        return False
+    for etapa in c.split("|"):
+        partes = etapa.strip().split()
+        if not partes:
+            return False
+        nome = partes[0]
+        if not _PS_LEITURA.match(nome) or _PS_GET_PERIGOSO.match(nome):
+            return False
+    return True
+
+
+def _git_so_leitura(cmd: str) -> bool:
+    c = " ".join(str(cmd or "").split())
+    if not c or _GIT_PERIGO_SINTAXE.search(c) or _GIT_ESCRITA_EMBUTIDA.search(c):
+        return False
+    return bool(_GIT_LEITURA.match(c))
 
 
 def acao_sensivel(nome, args) -> str:
@@ -45,10 +85,12 @@ def acao_sensivel(nome, args) -> str:
         cmd = str(a.get("comando") or "")
         if _PADROES_DESTRUTIVOS.search(cmd) or _COMANDOS_DESTRUTIVOS.search(cmd):
             return "comando destrutivo (exclusão, formatação, desligamento ou similar)"
+        if not _powershell_so_leitura(cmd):
+            return "comando PowerShell que pode alterar o PC (não é só consulta)"
         return ""
     if nome == "executar_git_gh":
-        if _GIT_SENSIVEL.search(str(a.get("comando") or "")):
-            return "comando git que publica ou descarta trabalho"
+        if not _git_so_leitura(str(a.get("comando") or "")):
+            return "comando git/gh que altera ou publica (não é só consulta)"
         return ""
     return ""
 
