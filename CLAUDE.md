@@ -65,7 +65,7 @@ em `C:\` nem no Desktop do usuário.
 .venv\Scripts\python.exe -m pytest tests/ -q
 ```
 
-Baseline conhecido: **182 passed / 4 skipped / 1 xfailed / 0 failed**.
+Baseline conhecido: **195 passed / 4 skipped / 1 xfailed / 0 failed**.
 - `tests/conftest.py` isola TODO teste (banco, preferências, biometria, mente,
   notas vão para pasta temporária). Nunca escreva teste que toque
   `jarvis_memory.db`/`preferencias.json` reais; novos caminhos de dados

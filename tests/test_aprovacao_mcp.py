@@ -33,6 +33,20 @@ SENSIVEIS = [
     ("executar_git_gh", {"comando": "git branch -d velho"}),
     ("executar_git_gh", {"comando": "gh pr create --fill"}),
     ("executar_git_gh", {"comando": "git status && git push"}),
+    # 2ª revisão de segurança: fugas da allowlist
+    ("executar_powershell", {"comando": "Get-Date\nRemove-Item C:\\temp\\a.txt"}),
+    ("executar_powershell", {"comando": "Get-Date\rStop-Process -Name x"}),
+    ("executar_powershell", {"comando": "Get-Item (Remove-Item x)"}),
+    ("executar_powershell", {"comando": "Get-Item ([IO.File]::Delete('C:\\temp\\a.txt'))"}),
+    ("executar_powershell", {"comando": "Get-ChildItem -Path $env:USERPROFILE"}),
+    ("executar_powershell", {"comando": "Get-Content .env"}),
+    ("executar_powershell", {"comando": "cat J:\\IA\\meu-jarvis\\preferencias.json"}),
+    ("executar_git_gh", {"comando": "git diff --output=C:\\temp\\x.txt"}),
+    ("executar_git_gh", {"comando": "git log -o x.txt"}),
+    ("executar_git_gh", {"comando": "git diff --ext-diff"}),
+    ("executar_git_gh", {"comando": "git log --textconv"}),
+    ("executar_git_gh", {"comando": "git show HEAD:.env"}),
+    ("executar_git_gh", {"comando": "git status\ngit push"}),
 ]
 AUTOMATICAS = [
     ("abrir_app", {"alvo": "calculadora"}),
