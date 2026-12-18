@@ -76,6 +76,11 @@ SENSIVEIS = [
     ("executar_git_gh", {"comando": "git diff C:\\Users\\x\\a.txt"}),
     ("executar_git_gh", {"comando": "git show HEAD:../fora.txt"}),
     ("executar_git_gh", {"comando": "git log /etc/x"}),
+    # opção colada a caminho absoluto (revisão de segurança)
+    ("executar_git_gh", {"comando": "git diff -C:\\Users\\x\\a.txt"}),
+    ("executar_git_gh", {"comando": "git diff -O/etc/passwd"}),
+    ("executar_git_gh", {"comando": "git log --file=C:\\x\\y"}),
+    ("executar_git_gh", {"comando": "git log --grep=/etc/x"}),
 ]
 AUTOMATICAS = [
     ("abrir_app", {"alvo": "calculadora"}),

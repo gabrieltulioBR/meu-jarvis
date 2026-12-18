@@ -144,8 +144,17 @@ def _git_so_leitura(cmd: str) -> bool:
         if _GIT_OPCAO_PERIGOSA.match(tok):
             return False
         # Só caminhos RELATIVOS dentro do repositório: nada de absoluto, raiz, UNC ou "..".
-        alvo = tok.split(":", 1)[1] if (":" in tok and not tok.startswith("-")) else tok
-        if re.match(r"^[A-Za-z]:", tok) or alvo.startswith(("/", "\\")) or ".." in tok:
+        # Todo token pode carregar um caminho: "--opt=C:\x", "-fC:\x", "-O/etc/x", "HEAD:/x".
+        if ".." in tok:
+            return False
+        sem_traco = tok.lstrip("-")
+        for cand in {tok, sem_traco, tok[2:], sem_traco[1:]}:
+            if re.match(r"^[A-Za-z]:", cand):
+                return False
+        for parte in re.split(r"[=:]", sem_traco):
+            if parte.startswith(("/", "\\")):
+                return False
+        if sem_traco.startswith(("/", "\\")) or tok[2:].startswith(("/", "\\")):
             return False
     return bool(_GIT_LEITURA.match(c))
 
