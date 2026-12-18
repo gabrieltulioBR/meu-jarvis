@@ -143,14 +143,19 @@ def controlar_mouse(acao, x=None, y=None, cliques=1, scroll=0):
 
 
 def focar_janela(titulo):
+    """Traz a janela para frente e só diz "focada" se o Windows confirmar o primeiro plano. Retorna {ok, resumo}."""
     termo = (titulo or "").strip()
     if not termo:
-        return "Informe o título da janela para focar."
+        return {"ok": False, "resumo": "Informe o título da janela para focar."}
     with controle_visual(rotulo=f"JARVIS • {termo[:18]}"):
         direta = localizar_janela_app(termo)
         if direta and direta.get("hwnd"):
-            _ativar_hwnd(direta["hwnd"])
-            return f"Janela '{direta['titulo']}' focada."
+            if _ativar_hwnd(direta["hwnd"]):
+                return {"ok": True, "resumo": f"Janela '{direta['titulo']}' focada."}
+            return {
+                "ok": False,
+                "resumo": f"Encontrei a janela '{direta['titulo']}', mas o Windows não deixou trazê-la para frente.",
+            }
 
         import pygetwindow as gw
 
@@ -159,7 +164,7 @@ def focar_janela(titulo):
             alvo = termo.lower()
             janelas = [w for w in gw.getAllWindows() if alvo in (w.title or "").lower()]
         if not janelas:
-            return f"Janela '{termo}' não encontrada."
+            return {"ok": False, "resumo": f"Janela '{termo}' não encontrada."}
         win = janelas[0]
         try:
             if getattr(win, "isMinimized", False):
@@ -168,7 +173,10 @@ def focar_janela(titulo):
             win.activate()
         except Exception:
             pass
-        return f"Janela '{win.title}' focada."
+        hwnd = int(getattr(win, "_hWnd", 0) or 0)
+        if hwnd and janela_em_primeiro_plano(hwnd):
+            return {"ok": True, "resumo": f"Janela '{win.title}' focada."}
+        return {"ok": False, "resumo": f"Encontrei a janela '{win.title}', mas não consegui confirmar que ela veio para frente."}
 
 
 def abrir_teclado_virtual():
@@ -192,44 +200,74 @@ def controlar_midia(acao):
         "mute": (0xAD, 1), "play_pause": (0xB3, 1),
         "next": (0xB0, 1), "prev": (0xB1, 1),
     }
-    vk, n = mapa.get(acao, (0xB3, 1))
+    if acao not in mapa:
+        # Antes caía em play_pause em silêncio e dizia "executada".
+        return {"ok": False, "resumo": f"Ação de mídia desconhecida: '{acao}'. Use: {', '.join(mapa)}."}
+    vk, n = mapa[acao]
     _apertar_tecla(vk, n)
-    return f"Ação '{acao}' executada."
+    return {"ok": True, "resumo": f"Ação '{acao}' executada."}
+
+
+_STARTAPPS_CACHE = {"ts": 0.0, "itens": None}
+
+
+def _listar_startapps(ttl_s=600.0):
+    """Lista do Menu Iniciar (Get-StartApps) em cache por 10 min: 1 PowerShell em vez de 1 por pedido."""
+    agora = time.monotonic()
+    if _STARTAPPS_CACHE["itens"] is not None and (agora - _STARTAPPS_CACHE["ts"]) < ttl_s:
+        return _STARTAPPS_CACHE["itens"]
+    itens = []
+    try:
+        res = subprocess.run(
+            [
+                "powershell", "-NoProfile", "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress",
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        bruto = json.loads((res.stdout or "").strip() or "[]")
+        if isinstance(bruto, dict):
+            bruto = [bruto]
+        for app in bruto if isinstance(bruto, list) else []:
+            nome = str(app.get("Name") or "").strip()
+            app_id = str(app.get("AppID") or "").strip()
+            if nome and app_id:
+                itens.append({"nome": nome, "app_id": app_id})
+    except Exception:
+        itens = []
+    _STARTAPPS_CACHE.update({"ts": agora, "itens": itens})
+    return itens
+
+
+def _achar_startapp(nome_app):
+    """Melhor item do Menu Iniciar: nome igual > começa com > contém (sem acento/caixa)."""
+    alvo = " ".join(_norm(nome_app).split())
+    if not alvo:
+        return None
+    normais = [(" ".join(_norm(a["nome"]).split()), a) for a in _listar_startapps()]
+    for criterio in (lambda n: n == alvo, lambda n: n.startswith(alvo), lambda n: alvo in n):
+        for n, app in normais:
+            if criterio(n):
+                return app
+    return None
 
 
 def _abrir_via_startapps(nome_app):
-    termo = re.sub(r"[\x00-\x1f*?\[\]`$'\";|&<>(){}]", "", str(nome_app or "")).strip()
-    if not termo:
+    """Lança um app do Menu Iniciar (inclusive da Store) pelo AppID. Devolve o nome do app ou None."""
+    app = _achar_startapp(nome_app)
+    if not app:
         return None
-    ps = (
-        "$t = $env:JARVIS_APP_SEARCH; "
-        "Get-StartApps | Where-Object { $_.Name -like ('*' + $t + '*') } "
-        "| Select-Object -First 1 Name, AppID | ConvertTo-Json"
+    app_id = app["app_id"]
+    if re.search(r"[\x00-\x1f\"'`|&;<>]", app_id):
+        return None
+    subprocess.Popen(
+        ["explorer.exe", f"shell:AppsFolder\\{app_id}"],
+        shell=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    env = {**os.environ, "JARVIS_APP_SEARCH": termo}
-    res = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps],
-        capture_output=True, text=True, timeout=10, env=env,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    saida = (res.stdout or "").strip()
-    if saida:
-        try:
-            app = json.loads(saida)
-            if isinstance(app, list):
-                app = app[0]
-            app_id = str(app.get("AppID") or "").strip()
-            app_nome = app.get("Name")
-            if app_id and not re.search(r"[\x00-\x1f\"'`|&;<>]", app_id):
-                subprocess.Popen(
-                    ["explorer.exe", f"shell:AppsFolder\\{app_id}"],
-                    shell=False,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
-                return f"'{app_nome}' aberto com sucesso."
-        except Exception:
-            pass
-    return None
+    return app["nome"]
 
 
 def _procurar_atalho_windows(nome_app):
@@ -274,30 +312,86 @@ def normalizar_alvo_app(alvo):
     return texto
 
 
+_TIMEOUT_JANELA_APP = 10.0
+
+
+def _abrir_url(url, descricao):
+    try:
+        os.startfile(url)
+    except OSError as exc:
+        return {"ok": False, "resumo": f"Não consegui abrir {descricao}: {exc}"}
+    return {"ok": True, "resumo": f"Abri {descricao} no navegador."}
+
+
+def _aguardar_janela_app(exes, termos, hwnds_antes, timeout=_TIMEOUT_JANELA_APP):
+    """Espera uma janela do app: pelo processo/quadro UWP, ou uma janela NOVA cujo título ou
+    processo bate com o nome pedido (abrir não é destrutivo, então título vale aqui)."""
+    from core.tools import janelas_win
+
+    inicio = time.monotonic()
+    termos_proc = [t.replace(" ", "") for t in termos if len(t) >= 3]
+    while True:
+        if _janelas_do_app(exes, termos):
+            return True
+        for j in janelas_win.listar_janelas():
+            if j.get("hwnd") in hwnds_antes:
+                continue
+            if _titulo_bate(j.get("titulo", ""), termos):
+                return True
+            proc = _norm(j.get("processo_real") or j.get("processo") or "").removesuffix(".exe").replace(" ", "")
+            if proc and any(t in proc for t in termos_proc):
+                return True
+        if (time.monotonic() - inicio) >= timeout:
+            return False
+        time.sleep(0.3)
+
+
 def abrir_app(alvo, tipo="app"):
+    """Abre app/site e, para apps, só diz que abriu depois de ver a janela no Windows. Retorna {ok, resumo}."""
+    from core.tools import janelas_win
+
     alvo = str(alvo or "").strip()
     if tipo == "app":
         alvo = normalizar_alvo_app(alvo)
     if tipo == "youtube":
-        os.startfile(f"https://www.youtube.com/results?search_query={urllib.parse.quote(alvo)}")
-        return f"Pesquisa '{alvo}' aberta no YouTube."
+        return _abrir_url(f"https://www.youtube.com/results?search_query={urllib.parse.quote(alvo)}", f"a pesquisa '{alvo}' no YouTube")
     if tipo == "google":
-        os.startfile(f"https://www.google.com/search?q={urllib.parse.quote(alvo)}")
-        return f"Pesquisa '{alvo}' aberta no Google."
+        return _abrir_url(f"https://www.google.com/search?q={urllib.parse.quote(alvo)}", f"a pesquisa '{alvo}' no Google")
     if tipo == "whatsapp_ligar":
         nums = re.sub(r"\D", "", alvo)
         if len(nums) >= 8:
-            os.startfile(f"https://wa.me/55{nums}")
-            return f"Abrindo WhatsApp para {nums}."
-        os.startfile("whatsapp:")
-        return "WhatsApp aberto."
+            return _abrir_url(f"https://wa.me/55{nums}", f"o WhatsApp para {nums}")
+        alvo = "whatsapp"
+    if not alvo:
+        return {"ok": False, "resumo": "Informe qual aplicativo abrir."}
 
-    chave = alvo.lower()
-    if chave in ("firefox", "mozilla firefox", "navegador"):
-        ff = _caminho_firefox()
-        if ff:
-            subprocess.Popen([ff], shell=False)
-            return "Mozilla Firefox aberto."
+    chave = _norm(alvo)
+    if chave in ("openreel", "openreel video", "editor de video"):
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        for exe in (
+            os.path.join(local_app, "Programs", "OpenReel", "OpenReel.exe"),
+            os.path.join(local_app, "Programs", "openreel-video", "OpenReel.exe"),
+        ):
+            if exe and os.path.isfile(exe):
+                subprocess.Popen([exe], shell=False)
+                return {"ok": True, "resumo": "OpenReel Desktop aberto."}
+        return _abrir_url("https://openreel-3pq.pages.dev/", "o OpenReel Video (WebGPU sem marca d'água)")
+    mapa_sites = {
+        "youtube": "https://youtube.com",
+        "github": "https://github.com",
+        "excalidraw": "https://excalidraw.com",
+        "penpot": "https://design.penpot.app",
+    }
+    if chave in mapa_sites:
+        return _abrir_url(mapa_sites[chave], f"o {alvo}")
+    parsed = urllib.parse.urlparse(alvo)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return _abrir_url(alvo, f"o site '{alvo}'")
+
+    exes, termos = _resolver_alvo_app(alvo)
+    if chave == "explorer":
+        termos = ("explorador de arquivos", "explorer", "inicio", "home")
+    hwnds_antes = {j.get("hwnd") for j in janelas_win.listar_janelas()}
     mapa_exec = {
         "notepad": ["notepad.exe"],
         "bloco de notas": ["notepad.exe"],
@@ -310,46 +404,49 @@ def abrir_app(alvo, tipo="app"):
         "vs code": [shutil.which("code") or "code"],
         "visual studio code": [shutil.which("code") or "code"],
     }
-    if chave in ("openreel", "openreel video", "editor de video", "editor de vídeo"):
-        local_app = os.environ.get("LOCALAPPDATA", "")
-        cand_openreel = [
-            os.path.join(local_app, "Programs", "OpenReel", "OpenReel.exe"),
-            os.path.join(local_app, "Programs", "openreel-video", "OpenReel.exe"),
-        ]
-        for exe in cand_openreel:
-            if exe and os.path.isfile(exe):
-                subprocess.Popen([exe], shell=False)
-                return "OpenReel Desktop aberto."
-        os.startfile("https://openreel-3pq.pages.dev/")
-        return "OpenReel Video (WebGPU sem marca d'água) aberto no navegador."
-    mapa_uri = {
-        "spotify": "spotify:",
-        "discord": "discord:",
-        "whatsapp": "whatsapp:",
-        "youtube": "https://youtube.com",
-        "github": "https://github.com",
-        "excalidraw": "https://excalidraw.com",
-        "penpot": "https://design.penpot.app",
-    }
-    if chave in mapa_exec:
-        subprocess.Popen(mapa_exec[chave], shell=False)
-        return f"'{alvo}' aberto."
-    if chave in mapa_uri:
-        os.startfile(mapa_uri[chave])
-        return f"'{alvo}' aberto."
-    parsed = urllib.parse.urlparse(alvo)
-    if parsed.scheme in ("http", "https") and parsed.netloc:
-        os.startfile(alvo)
-        return f"Site '{alvo}' aberto."
+    mapa_uri = {"spotify": "spotify:", "discord": "discord:", "whatsapp": "whatsapp:"}
 
-    res_uwp = _abrir_via_startapps(alvo)
-    if res_uwp:
-        return res_uwp
-    atalho = _procurar_atalho_windows(alvo)
-    if atalho:
-        os.startfile(atalho)
-        return f"'{os.path.basename(atalho)}' aberto com sucesso."
-    return f"Não encontrei '{alvo}' instalado no Windows."
+    lancado = None
+    if chave in ("firefox", "mozilla firefox", "navegador"):
+        ff = _caminho_firefox()
+        if ff:
+            subprocess.Popen([ff], shell=False)
+            lancado = "Mozilla Firefox"
+    if not lancado and chave in mapa_exec:
+        try:
+            subprocess.Popen(mapa_exec[chave], shell=False)
+            lancado = alvo
+        except OSError:
+            lancado = None
+    if not lancado and chave in mapa_uri:
+        try:
+            os.startfile(mapa_uri[chave])
+            lancado = alvo
+        except OSError:
+            lancado = None
+    if not lancado:
+        nome_menu = _abrir_via_startapps(alvo)
+        if nome_menu:
+            lancado = nome_menu
+            termos = tuple(dict.fromkeys((*termos, _norm(nome_menu))))
+    if not lancado:
+        atalho = _procurar_atalho_windows(alvo)
+        if atalho:
+            os.startfile(atalho)
+            lancado = os.path.splitext(os.path.basename(atalho))[0]
+            termos = tuple(dict.fromkeys((*termos, _norm(lancado))))
+    if not lancado:
+        return {"ok": False, "resumo": f"Não encontrei '{alvo}' instalado no Windows."}
+
+    if _aguardar_janela_app(exes, termos, hwnds_antes):
+        return {"ok": True, "resumo": f"'{lancado}' aberto — janela confirmada no Windows."}
+    return {
+        "ok": False,
+        "resumo": (
+            f"Mandei abrir '{lancado}', mas nenhuma janela apareceu em {int(_TIMEOUT_JANELA_APP)} s. "
+            "Pode ainda estar carregando ou ter falhado ao iniciar."
+        ),
+    }
 
 
 # Apps comuns no Windows 11: executáveis reais (inclusive os da Store) + termos de título.

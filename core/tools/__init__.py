@@ -1598,7 +1598,7 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
 
         if nome == "focar_janela":
             res = focar_janela(args.get("titulo", ""))
-            return resposta_estruturada("não encontrada" not in res, res)
+            return resposta_estruturada(res["ok"], res["resumo"])
 
         if nome == "apontar_na_tela":
             res_ap = apontar_na_tela(
@@ -1682,11 +1682,12 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
             return resposta_estruturada(True, status_pc())
 
         if nome == "controlar_midia":
-            return resposta_estruturada(True, controlar_midia(args.get("acao", "play_pause")))
+            res = controlar_midia(args.get("acao", "play_pause"))
+            return resposta_estruturada(res["ok"], res["resumo"])
 
         if nome == "abrir_app":
             res = abrir_app(args.get("alvo", ""), tipo=args.get("tipo", "app"))
-            return resposta_estruturada("Não encontrei" not in res, res)
+            return resposta_estruturada(res["ok"], res["resumo"])
 
         if nome == "fechar_app":
             res = fechar_app(args.get("alvo", ""), forcar=bool(args.get("forcar", False)))

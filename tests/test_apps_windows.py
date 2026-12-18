@@ -191,3 +191,93 @@ def test_app_que_nao_esta_aberto(mundo):
     mundo(Mundo(janelas=[], processos={}))
     res = desk.fechar_app("spotify")
     assert res == {"ok": False, "resumo": "'spotify' não está em execução (nenhuma janela ou processo encontrado)."}
+
+
+# --- Fase 1.3: abrir_app confirma janela, Get-StartApps em cache, focar_janela honesto -------------
+
+def test_abrir_calculadora_so_confirma_quando_a_janela_aparece(mundo, monkeypatch):
+    m = mundo(Mundo(janelas=[], processos={}))
+    popen = []
+
+    def _popen(cmd, **_):
+        popen.append(cmd)
+        # a janela UWP aparece um pouco depois do lançamento
+        m.janelas[10] = _quadro_uwp(10, "Calculadora")
+        m.abertas.add(10)
+
+    monkeypatch.setattr(desk.subprocess, "Popen", _popen)
+    res = desk.abrir_app("calculadora")
+    assert res["ok"] is True, res
+    assert "confirm" in res["resumo"]
+    assert popen == [["calc.exe"]]
+
+
+def test_abrir_app_sem_janela_nao_afirma_que_abriu(mundo, monkeypatch):
+    mundo(Mundo(janelas=[], processos={}))
+    monkeypatch.setattr(desk.subprocess, "Popen", lambda *a, **k: None)
+    res = desk.abrir_app("calculadora")
+    assert res["ok"] is False
+    assert "nenhuma janela" in res["resumo"].lower()
+
+
+def test_abrir_app_desconhecido_nao_instalado(mundo, monkeypatch):
+    mundo(Mundo(janelas=[], processos={}))
+    monkeypatch.setattr(desk, "_listar_startapps", lambda: [])
+    monkeypatch.setattr(desk, "_procurar_atalho_windows", lambda _n: None)
+    res = desk.abrir_app("programa inexistente xyz")
+    # "programa " é removido por normalizar_alvo_app, como "meu"/"o"/"app".
+    assert res == {"ok": False, "resumo": "Não encontrei 'inexistente xyz' instalado no Windows."}
+
+
+def test_abrir_app_da_store_pelo_menu_iniciar_confirma_janela_nova(mundo, monkeypatch):
+    m = mundo(Mundo(janelas=[_janela(1, 50, "firefox.exe", "Mozilla Firefox")], processos={}))
+    monkeypatch.setattr(desk, "_listar_startapps", lambda: [{"nome": "Microsoft To Do", "app_id": "Microsoft.Todos_8wekyb3d8bbwe!App"}])
+    chamadas = []
+
+    def _popen(cmd, **_):
+        chamadas.append(cmd)
+        m.janelas[60] = _quadro_uwp(60, "Microsoft To Do")
+        m.abertas.add(60)
+
+    monkeypatch.setattr(desk.subprocess, "Popen", _popen)
+    res = desk.abrir_app("microsoft to do")
+    assert res["ok"] is True, res
+    assert chamadas == [["explorer.exe", "shell:AppsFolder\\Microsoft.Todos_8wekyb3d8bbwe!App"]]
+
+
+def test_get_startapps_roda_powershell_uma_vez_so(monkeypatch):
+    desk._STARTAPPS_CACHE.update({"ts": 0.0, "itens": None})
+    execucoes = []
+
+    def _run(cmd, **_):
+        execucoes.append(cmd)
+        return SimpleNamespace(stdout='[{"Name":"Spotify","AppID":"Spotify.exe"}]', returncode=0)
+
+    monkeypatch.setattr(desk.subprocess, "run", _run)
+    assert desk._listar_startapps()[0]["nome"] == "Spotify"
+    assert desk._listar_startapps()[0]["nome"] == "Spotify"
+    assert len(execucoes) == 1
+    desk._STARTAPPS_CACHE.update({"ts": 0.0, "itens": None})
+
+
+def test_focar_janela_nao_mente_quando_windows_recusa_o_foco(monkeypatch):
+    monkeypatch.setattr(desk, "localizar_janela_app", lambda _t: {"hwnd": 77, "titulo": "Spotify"})
+    monkeypatch.setattr(desk, "_ativar_hwnd", lambda _h: False)
+    monkeypatch.setattr(desk, "controle_visual", lambda **_: __import__("contextlib").nullcontext())
+    res = desk.focar_janela("spotify")
+    assert res["ok"] is False
+    assert "Spotify" in res["resumo"]
+
+
+def test_focar_janela_ok_quando_janela_vem_para_frente(monkeypatch):
+    monkeypatch.setattr(desk, "localizar_janela_app", lambda _t: {"hwnd": 77, "titulo": "Spotify"})
+    monkeypatch.setattr(desk, "_ativar_hwnd", lambda _h: True)
+    monkeypatch.setattr(desk, "controle_visual", lambda **_: __import__("contextlib").nullcontext())
+    assert desk.focar_janela("spotify") == {"ok": True, "resumo": "Janela 'Spotify' focada."}
+
+
+def test_controlar_midia_acao_desconhecida_e_falha():
+    from core.tools import executar_ferramenta_estruturada
+
+    res = executar_ferramenta_estruturada("controlar_midia", {"acao": "dançar"})
+    assert res["ok"] is False

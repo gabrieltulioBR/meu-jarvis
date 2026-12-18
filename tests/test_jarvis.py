@@ -2691,7 +2691,8 @@ class Teste(unittest.TestCase):
         with patch("core.tools.desktop.os.path.isfile", return_value=False), \
              patch("core.tools.desktop.os.startfile") as mock_open:
             msg_or = abrir_app("openreel")
-        self.assertIn("OpenReel", msg_or)
+        self.assertTrue(msg_or["ok"])
+        self.assertIn("OpenReel", msg_or["resumo"])
         mock_open.assert_called_once_with("https://openreel-3pq.pages.dev/")
 
     def test_versoes_nativas_jarvis_tarefas_rotinas_docx_diagrama_qrcode_teleprompter_e_rg(self):

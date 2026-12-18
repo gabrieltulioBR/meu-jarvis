@@ -126,8 +126,8 @@ def jarvis_falar(texto):
 def jarvis_abrir_app(alvo):
     from core.tools.desktop import abrir_app
 
-    res = str(abrir_app(alvo))
-    return not res.startswith("Não encontrei"), res
+    res = abrir_app(alvo)
+    return bool(res["ok"]), str(res["resumo"])
 
 
 def jarvis_fechar_app(alvo):

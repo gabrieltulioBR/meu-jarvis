@@ -19,10 +19,14 @@ comandos destrutivos); abrir/fechar app, print e consultas automáticos. Binári
   bandeja encerrados; nunca ApplicationFrameHost/essenciais; título só para quadros UWP. Retorna
   {ok, resumo}. `tests/test_apps_windows.py` (9). Validado real: Calculadora (janela do
   ApplicationFrameHost + CalculatorApp.exe) fechada, ApplicationFrameHost preservado. pytest 117/4/1x.
-- [ ] 1.3 abrir_app/focar_janela confirmando janela; ok estruturado.
+- [x] 1.3 abrir_app só diz "aberto" após ver a janela (processo, quadro UWP ou janela nova com
+  título/processo do app; até 10 s); Get-StartApps em cache 10 min (UTF-8, 1 PowerShell só);
+  focar_janela confere primeiro plano; controlar_midia com ação desconhecida = falha (antes
+  tocava play/pause em silêncio). Tudo retorna {ok, resumo}; dispatcher/MCP/remote_bridge
+  atualizados. +8 testes. Real: Calculadora aberta (janela confirmada 0,3 s) e fechada. pytest 125/4/1x.
 - [ ] 1.4 Anti-mentira: só tools de ação contam; confirmação pendente herda tools; teto de provedores.
 - [ ] 1.5 MCP pelo dispatcher + aprovação só para sensíveis.
-Próximo passo exato: 1.3 (abrir_app confirma janela + cache Get-StartApps; focar_janela honesto; ok estruturado).
+Próximo passo exato: 1.4 anti-mentira (testes em tests/test_anti_mentira.py; main.py Cerebro.responder).
 
 ## Sessão 2026-12-17 (cérebro em grafo + rede neural Canvas 2D)
 - `core/memoria_grafo.py` (novo, stdlib): tabelas `grafo_nos`/`grafo_arestas` (+índices) no `jarvis_memory.db`; `registrar_relacao` (upsert de nós NOCASE, `peso += 1` por reforço), `extrair_e_salvar_texto` (regex PT-BR sem LLM; ignora segredos e textos >600 chars), `consultar_contexto_grafo` (BFS até 2 saltos, ordem por peso, incrementa `acessos`, retorna `(resumo<=400, nós)`; vazio -> `("", [])`).

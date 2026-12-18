@@ -768,7 +768,7 @@ class RemoteBridgeServer:
                         from core.tools.desktop import controlar_midia
 
                         res_m = controlar_midia("mute")
-                        self._enviar_json(200, {"ok": True, "resumo": res_m})
+                        self._enviar_json(200, {"ok": bool(res_m["ok"]), "resumo": res_m["resumo"]})
                         return
                     self._enviar_json(400, {"ok": False, "erro": "Ação de energia inválida (use bloquear ou silenciar)."})
                     return
