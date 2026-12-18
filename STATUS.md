@@ -185,3 +185,12 @@ IMPLEMENTAÇÃO completa — os 4 ajustes do pedido 7b61 estão aplicados e vali
   [char], `^`, %VAR%. É denylist por texto: proteção forte = ACL/mover segredos (não feito).
 - [x] 2.5 validação: pytest 309 passed / 4 skipped / 1 xfailed / 0 failed; CLAUDE.md atualizado; push na master.
   PARADO antes da Fase 3.
+
+## Ajustes pós-Fase 2 (WhatsApp + aprovação)
+- WhatsApp (`core/tools/desktop.py`): fallback geométrico da busca nunca clica abaixo da fileira de filtros
+  (Tudo/Não lidas/Favoritas); `Ctrl+Alt+/` continua antes dele; se a caixa focada for "Pesquisar nas conversas
+  não lidas" (filtro ativo) clica em "Tudo" e refoca a busca antes de digitar, senão aborta sem enviar. Barra
+  flutuante do Jarvis fica escondida durante enviar/ler WhatsApp e volta no `finally`.
+- Aprovação: nada de diálogo nativo (`create_confirmation_dialog` removido); sem Studio aberto, abre o chat e
+  mostra o card; modo "tudo" executa direto. Validado só por testes unitários, NÃO no WhatsApp real.
+- `buscar_texto_arquivos` ignora segredos (57abc0f, 6da62ba). pytest 317/4/1x.

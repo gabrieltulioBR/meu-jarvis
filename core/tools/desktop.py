@@ -1,4 +1,5 @@
 """Automação desktop: mouse real, teclado, Mozilla Firefox (UIA + Marionette) e WhatsApp inteligente."""
+import contextlib
 import ctypes
 import glob
 import json
@@ -992,6 +993,63 @@ def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
     return False
 
 
+_OCULTADOR_JARVIS = {"ocultar": None, "exibir": None, "nivel": 0}
+
+
+def registrar_ocultador_janela_jarvis(ocultar, exibir):
+    """main.py registra como esconder/reexibir a barra flutuante (ela não pode tampar o WhatsApp)."""
+    _OCULTADOR_JARVIS["ocultar"] = ocultar
+    _OCULTADOR_JARVIS["exibir"] = exibir
+
+
+@contextlib.contextmanager
+def _jarvis_oculto():
+    """Esconde a janela flutuante do Jarvis durante a operação e SEMPRE a reexibe no finally."""
+    h = _OCULTADOR_JARVIS
+    primeiro = h["nivel"] == 0
+    h["nivel"] += 1
+    try:
+        if primeiro and h["ocultar"]:
+            try:
+                if h["ocultar"]():
+                    time.sleep(0.3)  # deixa a animação de saída terminar antes de inspecionar a tela
+            except Exception:
+                pass
+        yield
+    finally:
+        h["nivel"] -= 1
+        if h["nivel"] == 0 and h["exibir"]:
+            try:
+                h["exibir"]()
+            except Exception:
+                pass
+
+
+_FILTROS_WHATSAPP = ("tudo", "nao lidas", "nao lidos", "favoritas", "favoritos", "grupos")
+_RE_BUSCA_EM_FILTRO = re.compile(r"pesquis\w*\s+(?:nas?|nos?|em)\s+(?:conversas?\s+)?(?:nao\s+lid|favorit|grupo)")
+
+
+def _busca_em_filtro(foco) -> bool:
+    """True se a caixa focada é "Pesquisar nas conversas não lidas" (filtro ativo restringe a busca)."""
+    if not foco:
+        return False
+    return bool(_RE_BUSCA_EM_FILTRO.search(_norm(f"{foco.get('nome', '')}")))
+
+
+def _filtros_sidebar_whatsapp(elementos, retangulo=None):
+    """Chips de filtro (Tudo / Não lidas / Favoritas / Grupos) na coluna esquerda."""
+    saida = []
+    for el in elementos:
+        if _norm(el.get("nome", "")) not in _FILTROS_WHATSAPP:
+            continue
+        if retangulo and len(retangulo) == 4:
+            l, _t, r, _b = retangulo
+            if el.get("x", 0) > l + _largura_sidebar_whatsapp(r - l):
+                continue
+        saida.append(el)
+    return saida
+
+
 def _busca_whatsapp_focada(retangulo=None):
     """Confirmação POSITIVA de que o foco de teclado está na caixa de busca da sidebar.
 
@@ -1112,7 +1170,8 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
     except Exception:
         original = None
     try:
-        return _enviar_whatsapp_inteligente_sem_clipboard(contato, mensagem, timeout_busca, elemento_id)
+        with _jarvis_oculto():
+            return _enviar_whatsapp_inteligente_sem_clipboard(contato, mensagem, timeout_busca, elemento_id)
     finally:
         if isinstance(original, str):
             try:
@@ -1257,12 +1316,22 @@ def _enviar_whatsapp_inteligente_sem_clipboard(contato="", mensagem="", timeout_
                         if nome_norm in ("conversas", "chats") and el.get("x", 0) <= l + _largura_sidebar_whatsapp(r - l) and el.get("y", 0) <= t + 120:
                             cabecalho = el
                             break
+                    # A caixa de busca fica ACIMA da fileira de filtros (Tudo / Não lidas / Favoritas):
+                    # nunca clicar abaixo dela, senão ativa o filtro "Não lidas".
+                    filtros = _filtros_sidebar_whatsapp(insp_foco.get("elementos", []), ret_inicial)
+                    filtro_y = min((int(f["y"]) for f in filtros), default=None)
                     if cabecalho:
                         bx2 = int(cabecalho["x"])
-                        by2 = int(cabecalho["y"]) + 40
+                        by2 = int(cabecalho["y"]) + 28
+                        if filtro_y is not None:
+                            by2 = max(int(cabecalho["y"]) + 14, filtro_y - 44)
                     else:
                         bx2 = l + min(int((r - l) * 0.18), 220)
                         by2 = t + min(int((b - t) * 0.20), 190)
+                        if filtro_y is not None:
+                            by2 = min(by2, filtro_y - 44)
+                    if filtro_y is not None:
+                        by2 = min(by2, filtro_y - 30)  # trava dura: sempre acima do filtro
                     mover_mouse_real(bx2, by2, rotulo="JARVIS • Buscar", duration=0.25)
                     pyautogui.click(bx2, by2)
                     time.sleep(0.15)
@@ -1278,6 +1347,26 @@ def _enviar_whatsapp_inteligente_sem_clipboard(contato="", mensagem="", timeout_
                     "Não consegui confirmar o foco na caixa de busca do WhatsApp. "
                     "Nenhuma mensagem foi enviada por segurança."
                 )
+
+            # Filtro "Não lidas"/"Favoritas" ativo restringe a busca: volta para "Tudo" antes de pesquisar.
+            if _busca_em_filtro(obter_controle_focado()):
+                insp_filtro = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
+                chip_tudo = next(
+                    (f for f in _filtros_sidebar_whatsapp(insp_filtro.get("elementos", []), insp_filtro.get("retangulo") or ret_inicial)
+                     if _norm(f.get("nome", "")) == "tudo"),
+                    None,
+                )
+                if chip_tudo:
+                    mover_mouse_real(int(chip_tudo["x"]), int(chip_tudo["y"]), rotulo="JARVIS • Filtro Tudo", duration=0.2)
+                    pyautogui.click(int(chip_tudo["x"]), int(chip_tudo["y"]))
+                    time.sleep(0.3)
+                    pyautogui.hotkey("ctrl", "alt", "/")
+                    time.sleep(0.25)
+                if not _busca_whatsapp_focada(ret_inicial) or _busca_em_filtro(obter_controle_focado()):
+                    return (
+                        "A busca do WhatsApp está restrita a um filtro (Não lidas/Favoritas) e não consegui voltar para 'Tudo'. "
+                        "Nenhuma mensagem foi enviada por segurança."
+                    )
 
             pyautogui.hotkey("ctrl", "a")
             pyautogui.press("backspace")
@@ -1390,7 +1479,7 @@ def ler_conversa_whatsapp(contato=""):
     import pyautogui
 
     nome_contato = str(contato or "").strip()
-    with controle_visual(rotulo="JARVIS • Lendo WhatsApp"):
+    with _jarvis_oculto(), controle_visual(rotulo="JARVIS • Lendo WhatsApp"):
         hwnd_wa = _focar_ou_abrir_whatsapp()
         insp = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
         if nome_contato and not _confirmar_cabecalho_conversa(insp, nome_contato):

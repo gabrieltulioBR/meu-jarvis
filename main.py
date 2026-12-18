@@ -1204,7 +1204,14 @@ class JarvisAPI:
         self._flutuante_visivel = True
         self._studio_minimizado = False
         self._ultimo_js_visual = {}
+        self._flutuante_ocultado_temp = False
         self._hud = None
+        try:
+            from core.tools.desktop import registrar_ocultador_janela_jarvis
+
+            registrar_ocultador_janela_jarvis(self._ocultar_flutuante_temporario, self._reexibir_flutuante)
+        except Exception:
+            pass
         self._lock = threading.Lock()
         self._processando = 0
         self._comando_em_curso = ""
@@ -1370,6 +1377,18 @@ class JarvisAPI:
         for alvo in alvos:
             try:
                 alvo.run_js(script)
+            except Exception:
+                pass
+
+    def _js_studio_aguardando(self, fn, *args):
+        """Como _js_studio, mas tenta de novo (até ~12 s) se a página do Studio ainda não definiu `fn`."""
+        if self._studio_window and not self._stop.is_set():
+            try:
+                payload = json.dumps(args)
+                self._studio_window.run_js(
+                    f"(function w(n){{ if (typeof window.{fn} === 'function') window.{fn}(...{payload});"
+                    f" else if (n < 40) setTimeout(function(){{ w(n + 1); }}, 300); }})(0);"
+                )
             except Exception:
                 pass
 
@@ -1574,6 +1593,37 @@ class JarvisAPI:
                 pass
             self._reenviar_estado_visual(self._window)
         return True
+
+    def _ocultar_flutuante_temporario(self) -> bool:
+        """Esconde a barra flutuante só durante uma automação (ex.: WhatsApp). True se escondeu."""
+        if not self._flutuante_visivel or self._stop.is_set():
+            return False
+        try:
+            if self._hud is not None:
+                self._hud.sair_animado()
+            elif self._window is not None:
+                self._window.hide()
+            else:
+                return False
+        except Exception:
+            return False
+        self._flutuante_ocultado_temp = True
+        return True
+
+    def _reexibir_flutuante(self):
+        """Desfaz _ocultar_flutuante_temporario (chamado no finally da automação)."""
+        if not self._flutuante_ocultado_temp:
+            return
+        self._flutuante_ocultado_temp = False
+        if self._stop.is_set() or not self._flutuante_visivel:
+            return
+        try:
+            if self._hud is not None:
+                self._hud.entrar_animado()
+            elif self._window is not None:
+                self._window.show()
+        except Exception:
+            pass
 
     def _sair_modo_flutuante(self):
         """Oculta suavemente a barra flutuante quando a janela dedicada de Chat é restaurada."""
@@ -2038,39 +2088,35 @@ class JarvisAPI:
             return True
 
         detalhe = json.dumps(args or {}, ensure_ascii=False, indent=2)[:900]
-        if self._studio_window is not None:
-            req_id = "apr_" + uuid.uuid4().hex[:8]
-            evt = threading.Event()
-            with self._aprovacoes_lock:
-                self._aprovacoes_pendentes[req_id] = {"event": evt, "decisao": "recusar"}
+        # Nunca abre diálogo nativo do Windows/Python: a autorização é SEMPRE o card no chat.
+        # Só a barra aberta? Abre o Studio (chat) e entrega o card quando a página carregar.
+        if self._studio_window is None and self._window is not None:
             try:
-                self._js_studio("pedirAprovacao", req_id, nome.replace("_", " "), detalhe, cid)
-                evt.wait(timeout=float(timeout_s))
-                with self._aprovacoes_lock:
-                    dec = (self._aprovacoes_pendentes.pop(req_id, {}) or {}).get("decisao", "recusar")
-            finally:
-                with self._aprovacoes_lock:
-                    self._aprovacoes_pendentes.pop(req_id, None)
-            if dec == "tudo":
-                self.definir_modo_aprovacao("tudo")
-                return True
-            if dec == "chat":
-                self._chats_aprovados.add(cid)
-                self._js_studio("modoAprovacaoAtualizado", "chat")
-                return True
-            return dec == "uma_vez"
-
-        # Fallback caso apenas a barra flutuante esteja aberta
-        if (
-            not self._window
-            or len(detalhe) > 1800
-            or not self._window.create_confirmation_dialog(
-                "J.A.R.V.I.S. • Autorizar operação?",
-                nome.replace("_", " ") + "\n\n" + detalhe,
-            )
-        ):
-            return False
-        return True
+                self.abrir_studio("chats")
+            except Exception:
+                pass
+        if self._studio_window is None:
+            return False  # sem chat para mostrar o card = recusa
+        req_id = "apr_" + uuid.uuid4().hex[:8]
+        evt = threading.Event()
+        with self._aprovacoes_lock:
+            self._aprovacoes_pendentes[req_id] = {"event": evt, "decisao": "recusar"}
+        try:
+            self._js_studio_aguardando("pedirAprovacao", req_id, nome.replace("_", " "), detalhe, cid)
+            evt.wait(timeout=float(timeout_s))
+            with self._aprovacoes_lock:
+                dec = (self._aprovacoes_pendentes.pop(req_id, {}) or {}).get("decisao", "recusar")
+        finally:
+            with self._aprovacoes_lock:
+                self._aprovacoes_pendentes.pop(req_id, None)
+        if dec == "tudo":
+            self.definir_modo_aprovacao("tudo")
+            return True
+        if dec == "chat":
+            self._chats_aprovados.add(cid)
+            self._js_studio("modoAprovacaoAtualizado", "chat")
+            return True
+        return dec == "uma_vez"
 
     def reiniciar_como_admin(self):
         """Solicita elevação UAC oficial do Windows para acesso administrativo completo ao sistema."""
