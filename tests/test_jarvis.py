@@ -3900,3 +3900,158 @@ class TesteManifestoAgente(unittest.TestCase):
 
         texto = main.prompt("teste de autoconhecimento")
         self.assertIn("AUTOCONHECIMENTO OPERACIONAL", texto)
+
+
+class TesteAntiMentiraDeAcao(unittest.TestCase):
+    """BUG 1: Cerebro.responder() nunca pode aceitar texto fingindo que executou uma ação
+    ('Fechando... Done.') quando nenhuma tool rodou de verdade no turno."""
+
+    def test_modelo_so_fala_sem_tool_calls_cai_para_proximo_provedor_que_executa_de_verdade(self):
+        cb = Cerebro()
+
+        # Provedor 1 (ex.: Nemotron 3 Ultra) insiste em responder só texto fingindo sucesso,
+        # mesmo depois da 1ª tentativa forçada com tool_choice="required".
+        chamadas_nvidia = []
+
+        def _fake_create_nvidia(**kw):
+            chamadas_nvidia.append(kw)
+            return NS(choices=[NS(message=NS(content="Fechando o Discord... Done.", tool_calls=None))])
+
+        fake_nvidia = NS(chat=NS(completions=NS(create=_fake_create_nvidia)))
+
+        # Provedor 2 (ex.: Groq) chama a tool de verdade e só então conclui em texto.
+        tc1 = NS(id="c1", function=NS(name="fechar_app", arguments='{"alvo": "discord"}'))
+        resps_groq = [
+            NS(choices=[NS(message=NS(content="", tool_calls=[tc1]))]),
+            NS(choices=[NS(message=NS(content="Discord fechado de verdade.", tool_calls=None))]),
+        ]
+
+        def _fake_create_groq(**kw):
+            return resps_groq.pop(0)
+
+        fake_groq = NS(chat=NS(completions=NS(create=_fake_create_groq)))
+
+        ferramentas_chamadas = []
+
+        def _fake_exec(nome, args):
+            ferramentas_chamadas.append(nome)
+            return "'discord' fechado — confirmado no Windows (processo(s) encerrado(s))."
+
+        def _cliente(nome):
+            return fake_nvidia if nome == "NVIDIA" else fake_groq
+
+        with patch("main.esta_online", return_value=True), \
+             patch("main.resumo_ambiente_leve", return_value={"resumo": ""}), \
+             patch.object(cb, "_escolher_fila", return_value=[("NVIDIA", "nemotron-fake"), ("Groq", "groq-fake")]), \
+             patch.object(cb, "cliente", side_effect=_cliente):
+            resp, origem = cb.responder("Fechar discord", _fake_exec)
+
+        # A trava obrigou 1 nova tentativa no mesmo provedor com tool_choice="required" antes de desistir dele
+        self.assertGreaterEqual(len(chamadas_nvidia), 2)
+        self.assertEqual(chamadas_nvidia[0].get("tool_choice"), "auto")
+        self.assertEqual(chamadas_nvidia[1].get("tool_choice"), "required")
+        # O texto mentiroso do primeiro provedor NUNCA foi aceito como resposta final
+        self.assertNotEqual(resp, "Fechando o Discord... Done.")
+        # A tool realmente rodou (no segundo provedor) e a resposta final reflete isso
+        self.assertIn("fechar_app", ferramentas_chamadas)
+        self.assertIn("fechado", resp.lower())
+        self.assertEqual(origem, "Groq")
+
+    def test_nenhum_provedor_executa_tool_responde_honesto_sem_fingir_sucesso(self):
+        cb = Cerebro()
+
+        def _fake_create_so_texto(**kw):
+            return NS(choices=[NS(message=NS(content="Fechando o Discord... Done.", tool_calls=None))])
+
+        fake_cli = NS(chat=NS(completions=NS(create=_fake_create_so_texto)))
+
+        def _fake_exec(nome, args):
+            self.fail("Nenhuma tool deveria ter sido executada neste teste")
+
+        with patch("main.esta_online", return_value=True), \
+             patch("main.resumo_ambiente_leve", return_value={"resumo": ""}), \
+             patch.object(cb, "_escolher_fila", return_value=[("NVIDIA", "nemotron-fake")]), \
+             patch.object(cb, "cliente", return_value=fake_cli):
+            resp, origem = cb.responder("Fechar discord", _fake_exec)
+
+        self.assertNotIn("Fechando", resp)
+        self.assertNotIn("Done", resp)
+        self.assertIn("Não consegui acionar a ferramenta", resp)
+        self.assertEqual(origem, "Sem tool")
+
+
+class TesteMicrofoneNaoDesligaSozinho(unittest.TestCase):
+    """BUG 2: erro transitório de áudio no loop do microfone deve reconectar sozinho,
+    nunca desligar o microfone em silêncio (só desliga quando o usuário clica)."""
+
+    def test_erro_transitorio_reconecta_automaticamente_sem_desligar_mic(self):
+        from core.voice import VoiceEngine
+
+        voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, None)
+        voz.mic_ativo = True
+        voz.sessao = 7
+
+        class _StreamQuebrado:
+            def __enter__(self):
+                raise RuntimeError("PortAudio overflow simulado")
+
+            def __exit__(self, *a):
+                return False
+
+        with patch("core.voice.sd.RawInputStream", return_value=_StreamQuebrado()), \
+             patch.object(voz, "_reconectar_mic_apos_erro") as mock_reconectar:
+            voz._loop(7)
+
+        # Microfone continua ativo: o erro transitório NUNCA desliga sozinho
+        self.assertTrue(voz.mic_ativo)
+        self.assertEqual(voz._falhas_mic_seguidas, 1)
+        mock_reconectar.assert_called_once_with(7)
+
+    def test_reconectar_apos_erro_reabre_o_loop_se_mic_continua_ligado(self):
+        from core.voice import VoiceEngine
+
+        voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, None)
+        voz.mic_ativo = True
+        voz.sessao = 3
+        chamadas = []
+
+        with patch.object(voz, "_loop", side_effect=lambda s: chamadas.append(s)):
+            voz._reconectar_mic_apos_erro(3, atraso=0.05)
+            time.sleep(0.3)
+
+        self.assertEqual(chamadas, [3])
+
+    def test_reconectar_apos_erro_nao_reabre_se_usuario_ja_desligou_o_mic(self):
+        from core.voice import VoiceEngine
+
+        voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, None)
+        voz.mic_ativo = True
+        voz.sessao = 5
+        chamadas = []
+
+        with patch.object(voz, "_loop", side_effect=lambda s: chamadas.append(s)):
+            voz._reconectar_mic_apos_erro(5, atraso=0.05)
+            voz.mic_ativo = False  # usuário clicou para desligar enquanto a reconexão estava agendada
+            time.sleep(0.3)
+
+        self.assertEqual(chamadas, [])
+
+    def test_muitas_falhas_seguidas_desliga_de_vez_com_aviso_claro(self):
+        from core.voice import MAX_FALHAS_MIC_SEGUIDAS, VoiceEngine
+
+        voz = VoiceEngine(Mock(), Mock(), Mock(), Mock(), lambda: False, None)
+        voz.mic_ativo = True
+        voz.sessao = 9
+        voz._falhas_mic_seguidas = MAX_FALHAS_MIC_SEGUIDAS
+
+        class _StreamQuebrado:
+            def __enter__(self):
+                raise RuntimeError("Dispositivo de áudio removido")
+
+            def __exit__(self, *a):
+                return False
+
+        with patch("core.voice.sd.RawInputStream", return_value=_StreamQuebrado()):
+            voz._loop(9)
+
+        self.assertFalse(voz.mic_ativo)

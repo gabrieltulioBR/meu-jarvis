@@ -40,6 +40,8 @@ PAUSA_SILENCIO_FRAMES = 18  # 900 ms de tolerância de pausa no meio da frase
 POS_PADDING_SILENCIO_FRAMES = 3  # 150 ms de padding final limpo
 MIN_VOZ_FRAMES = 5  # 250 ms mínimos de fala ativa para filtrar ruídos curtos
 MAX_FALA_FRAMES = 240  # 12 s máximos por turno para nunca travar em ruído contínuo
+RETOMADA_MIC_APOS_ERRO_S = 0.6  # atraso antes de reabrir o stream após erro transitório de áudio
+MAX_FALHAS_MIC_SEGUIDAS = 20  # só desliga o mic de vez após várias falhas seguidas (nunca em silêncio após 1 erro)
 
 _ALUCINACOES_STT_SUB = (
     "amara.org",
@@ -321,6 +323,7 @@ class VoiceEngine:
         self.tentar_groq = 0
         self.nivel = (0, 0)
         self._sessao_vocal_liberada_ate = 0.0
+        self._falhas_mic_seguidas = 0
 
     def marcar_sessao_autenticada(self, ttl_s=14400.0):
         """Marca o titular como autenticado na sessão atual para não re-perguntar voz/rosto a cada frase."""
@@ -765,6 +768,16 @@ class VoiceEngine:
             log_erro("voice.stt_worker", "Erro no worker assíncrono de transcrição", exc)
             self.aviso("")
 
+    def _reconectar_mic_apos_erro(self, sessao, atraso=RETOMADA_MIC_APOS_ERRO_S):
+        """Reabre o stream de microfone sozinho após erro transitório, sem exigir clique do usuário."""
+
+        def _retomar():
+            time.sleep(max(0.1, float(atraso)))
+            if self.mic_ativo and self.sessao == sessao and not self._pausa_externa.is_set():
+                threading.Thread(target=self._loop, args=(sessao,), daemon=True).start()
+
+        threading.Thread(target=_retomar, daemon=True, name="jarvis-mic-reconectar").start()
+
     def _loop(self, sessao):
         import queue as _q
 
@@ -798,6 +811,8 @@ class VoiceEngine:
             ) as stream:
                 if not atual():
                     return
+                # Stream abriu com sucesso: zera o contador de falhas seguidas (dispositivo está saudável de novo).
+                self._falhas_mic_seguidas = 0
                 self.repouso()
                 self.aviso("Calibrando microfone…")
                 leituras = sorted(ler(stream)[1] for _ in range(10))
@@ -894,8 +909,17 @@ class VoiceEngine:
         except Exception as exc:
             log_erro("voice.mic", "Erro no loop de microfone/captura", exc)
             if atual():
-                self.alternar_microfone(False)
-                self.aviso("Microfone ou transcrição indisponível • " + type(exc).__name__)
+                # BUG 2 (microfone desligando sozinho): erro transitório de áudio (overflow do PortAudio,
+                # dispositivo ocupado por um instante, etc.) NUNCA desliga o microfone sozinho — só reconecta
+                # automaticamente. Só desliga de vez após muitas falhas seguidas (dispositivo realmente sumiu),
+                # e mesmo assim o usuário só precisa clicar de novo; nunca silenciamos sem avisar.
+                self._falhas_mic_seguidas += 1
+                if self._falhas_mic_seguidas <= MAX_FALHAS_MIC_SEGUIDAS:
+                    self.aviso(f"Reconectando microfone… ({type(exc).__name__})")
+                    self._reconectar_mic_apos_erro(sessao)
+                else:
+                    self.alternar_microfone(False)
+                    self.aviso("Microfone indisponível após várias tentativas • " + type(exc).__name__)
         finally:
             try:
                 fila_stt.put_nowait(None)

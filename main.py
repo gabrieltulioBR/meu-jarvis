@@ -111,6 +111,19 @@ _GATILHOS_CONTEXTO_TELA = re.compile(
     re.I,
 )
 
+# Verbos de alta precisão para AÇÃO REAL no PC/app (não conversa). Deliberadamente NÃO inclui
+# verbos genéricos/criativos como "criar"/"fazer"/"mostrar" (usados o tempo todo em pedidos de
+# conversa/criação de conteúdo), para não forçar tool_choice="required" em turnos que não precisam
+# de ferramenta nenhuma. Serve só para destravar a checagem anti-mentira de "Fechando... Done." sem executar.
+_RE_ACAO_PC_CRITICA = re.compile(
+    r"\b("
+    r"fech[ae](?:r)?|encerr[ae](?:r)?|mat[ae](?:r)?|"
+    r"abr[ae](?:r)?|clic[ae](?:r)?|digit[ae](?:r)?|pression[ae](?:r)?|"
+    r"envia(?:r)?|manda(?:r)?|apag[ae](?:r)?|delet[ae](?:r)?"
+    r")\b",
+    re.I,
+)
+
 
 _PADRAO_SEGREDO = re.compile(
     r"(?:gsk_[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{15,}|nvapi-[A-Za-z0-9_\-]{10,}|"
@@ -751,6 +764,10 @@ class Cerebro:
             if local:
                 return local, "PC"
         pedido_doc = self._eh_pedido_documento(texto)
+        # BUG 1 (anti-mentira de ação): conta tools REALMENTE executadas neste turno; se o pedido
+        # for uma ação crítica de PC e nenhuma tool rodar, nunca aceitamos texto do modelo fingindo sucesso.
+        pedido_acao_pc = bool(_RE_ACAO_PC_CRITICA.search(str(texto or "")))
+        tools_executadas_total = 0
         plano_cog = analisar_intencao_cognitiva(
             texto,
             usar_visao=bool(imagem_usuario_b64 or (isinstance(contexto_skydive, dict) and contexto_skydive.get("ativo"))),
@@ -849,6 +866,7 @@ class Cerebro:
                 if app_mencionado:
                     args_ctx["app_alvo"] = app_mencionado
                 bruto_ctx = executar("inspecionar_janela_ativa", args_ctx)
+                tools_executadas_total += 1
                 texto_ctx, img_ctx = self._extrair_resultado_ferramenta(bruto_ctx)
                 bloco_ctx = (
                     f"[CONTEXTO AUTOMÁTICO DA TELA ATIVA ANTES DA AÇÃO]\n{texto_ctx[:3500]}\n"
@@ -941,6 +959,7 @@ class Cerebro:
             resultados = []
             conversa = list(mensagens_base)
             usar_visao = usar_visao_inicial
+            forcar_tool_obrigatorio = False
             # Handoff mid-turn: se o modelo anterior executou passos e caiu (429/timeout) ou capturou print para visão, entrega limpo ao próximo cérebro
             if passos_ja_executados or ultima_imagem_handoff:
                 bloco_handoff = (
@@ -1070,7 +1089,10 @@ class Cerebro:
                             msg = cliente.chat.completions.create(**args).choices[0].message
                     else:
                         if passo < self.MAX_PASSOS_AGENTE:
-                            args.update(tools=selecionar_ferramentas_para_texto(texto, usar_visao=usar_visao), tool_choice="auto")
+                            args.update(
+                                tools=selecionar_ferramentas_para_texto(texto, usar_visao=usar_visao),
+                                tool_choice=("required" if forcar_tool_obrigatorio else "auto"),
+                            )
                         msg = cliente.chat.completions.create(**args).choices[0].message
                     self._registrar_sucesso_provedor(nome, latencia_ms=(time.perf_counter() - t_req) * 1000.0, modelo=modelo_passo)
                     if cancel_evt is not None and cancel_evt.is_set():
@@ -1084,6 +1106,7 @@ class Cerebro:
                             if chamadas_txt:
                                 f_loc, args_loc = chamadas_txt[0]
                                 bruto_loc = executar(f_loc, args_loc)
+                                tools_executadas_total += 1
                                 texto_loc, _ = self._extrair_resultado_ferramenta(bruto_loc)
                                 if texto_loc:
                                     resultados.append(texto_loc)
@@ -1100,6 +1123,21 @@ class Cerebro:
                                     }
                                 )
                                 continue
+                        # BUG 1 — trava anti-mentira: pedido de ação crítica de PC, mas NENHUMA tool
+                        # rodou neste turno (nem aqui nem antes). Nunca aceitar texto fingindo sucesso
+                        # ("Fechando... Done.", "Aberto.", "Enviado."). Primeiro força tool_choice="required"
+                        # neste mesmo provedor (1 tentativa); se persistir, tenta o próximo provedor da fila
+                        # (ex.: Groq) em vez do Nemotron/atual.
+                        if pedido_acao_pc and tools_executadas_total == 0 and nome != "Ollama":
+                            if not forcar_tool_obrigatorio and passo < self.MAX_PASSOS_AGENTE:
+                                forcar_tool_obrigatorio = True
+                                continue
+                            log_aviso(
+                                "cerebro",
+                                f"Anti-mentira: {nome}/{modelo_passo} respondeu texto sem tool_calls para pedido de ação "
+                                f"('{texto[:60]}'); descartando resposta e tentando próximo provedor.",
+                            )
+                            break
                         resposta = self._deduplicar_texto(restaurar_do_escudo(conteudo_bruto, mapa_pii))
                         if resposta:
                             if passos_ja_executados:
@@ -1107,6 +1145,8 @@ class Cerebro:
                             return resposta, nome
                         break
 
+                    # Tool_calls reais chegaram: a trava anti-mentira não precisa mais forçar o próximo passo.
+                    forcar_tool_obrigatorio = False
                     # Execução Especulativa Multi-Ação (padrão Microsoft UFO²): até 4 micro-ações com validação entre passos
                     chamadas = msg.tool_calls[: self.MAX_ACOES_ESPECULATIVAS]
                     pedidos = []
@@ -1153,6 +1193,7 @@ class Cerebro:
                             continue
                         _prog(_ROTULOS_ACAO.get(f, f"⚙️ Executando {f.replace('_', ' ')}…"))
                         bruto = executar(f, valores)
+                        tools_executadas_total += 1
                         texto_res, img_b64 = self._extrair_resultado_ferramenta(bruto)
                         if texto_res and texto_res not in resultados:
                             resultados.append(texto_res)
@@ -1188,6 +1229,7 @@ class Cerebro:
                             if app_mencionado:
                                 args_rec["app_alvo"] = app_mencionado
                             bruto_rec = executar("inspecionar_janela_ativa", args_rec)
+                            tools_executadas_total += 1
                             txt_rec, img_rec = self._extrair_resultado_ferramenta(bruto_rec)
                             if img_rec:
                                 ultima_imagem = img_rec
@@ -1252,6 +1294,10 @@ class Cerebro:
         resultados_finais = [r for r in resultados_globais if not self._eh_saida_tecnica(r)]
         if resultados_finais:
             return self._deduplicar_texto("\n".join(resultados_finais)), "PC"
+        # BUG 1 — esgotou toda a fila de provedores e NENHUMA tool rodou para um pedido de ação:
+        # nunca inventar sucesso. Resposta honesta em vez de qualquer texto do modelo.
+        if pedido_acao_pc and tools_executadas_total == 0:
+            return "Não consegui acionar a ferramenta para executar essa ação.", "Sem tool"
         if not online_agora:
             try:
                 achado_local = buscar_memorias_fts(texto, limite=3)

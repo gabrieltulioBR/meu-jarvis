@@ -1409,7 +1409,7 @@ _NUCLEO_CHAT_LEVE = {
 }
 
 _VERBOS_ACAO_TOOLS = (
-    "abr", "fech", "execut", "rod", "cri", "salv", "apag", "delet", "mov", "copi",
+    "abr", "fech", "encerr", "mat", "execut", "rod", "cri", "salv", "apag", "delet", "mov", "copi",
     "mand", "envi", "clic", "digit", "pesquis", "busc", "procur", "olh", "vej", "ve",
     "mostr", "tir", "grav", "toc", "paus", "aument", "diminu", "deslig", "reinici",
     "lembr", "anot", "agend", "lê", "leia", "ler ", "analis", "faz", "faç",
