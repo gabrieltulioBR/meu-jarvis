@@ -96,3 +96,16 @@ def test_ler_arquivo_bloqueia(tmp_path):
 
     (tmp_path / "preferencias.json").write_text('{"k": 1}')
     assert ler_arquivo_markitdown(str(tmp_path / "preferencias.json")).startswith("Bloqueado:")
+
+
+@pytest.mark.parametrize("usar_rg", [True, False])
+def test_buscar_texto_arquivos_ignora_segredos(tmp_path, monkeypatch, usar_rg):
+    from core.tools import web_system
+
+    (tmp_path / ".env").write_text("CHAVE=palavra_secreta_xyz")
+    (tmp_path / "preferencias.json").write_text("palavra_secreta_xyz")
+    (tmp_path / "ok.txt").write_text("palavra_secreta_xyz publica")
+    if not usar_rg:
+        monkeypatch.setattr(web_system.shutil, "which", lambda *_a, **_k: None)
+    r = web_system.buscar_texto_arquivos("palavra_secreta_xyz", str(tmp_path))
+    assert "ok.txt" in r and ".env" not in r and "preferencias.json" not in r

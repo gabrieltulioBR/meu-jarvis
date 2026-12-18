@@ -19,7 +19,7 @@ from core.memory import (
     salvar_fato,
     salvar_memoria,
 )
-from core.segredos import MOTIVO_BLOQUEIO, caminho_protegido, comando_toca_arquivo_protegido
+from core.segredos import MOTIVO_BLOQUEIO, caminho_protegido, comando_toca_arquivo_protegido, sanitizar_segredos
 from core.tools.documents import resolver_caminho
 
 
@@ -249,6 +249,9 @@ def buscar_texto_arquivos(termo, pasta="."):
                 [
                     rg_bin, "-n", "-i", "--max-count", "3", "--max-filesize", "2M",
                     "--glob", "!.venv/**", "--glob", "!node_modules/**", "--glob", "!.git/**",
+                    "--glob", "!.env", "--glob", "!.env.*", "--glob", "!jarvis_memory.db*",
+                    "--glob", "!preferencias.json", "--glob", "!owner_voice.json",
+                    "--glob", "!owner_face.jpg", "--glob", "!biometric_vault*", "--glob", "!biometric_vault*/**",
                     q, alvo_dir,
                 ],
                 capture_output=True,
@@ -259,7 +262,11 @@ def buscar_texto_arquivos(termo, pasta="."):
                 shell=False,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
-            linhas = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()][:20]
+            linhas = [
+                sanitizar_segredos(ln.strip())
+                for ln in (res.stdout or "").splitlines()
+                if ln.strip() and not caminho_protegido(re.match(r"^(?:[A-Za-z]:)?[^:]*", ln.strip()).group(0))
+            ][:20]
             if not linhas:
                 return f"Nenhuma ocorrência de '{q}' encontrada em {alvo_dir}."
             return f"Ocorrências de '{q}':\n" + "\n".join(linhas)
@@ -273,6 +280,8 @@ def buscar_texto_arquivos(termo, pasta="."):
         dirs[:] = [d for d in dirs if d not in (".venv", ".piper", "node_modules", ".git", "__pycache__")]
         for fn in files:
             caminho = os.path.join(root, fn)
+            if caminho_protegido(caminho):
+                continue
             try:
                 if os.path.getsize(caminho) > 2 * 1024 * 1024:
                     continue
@@ -280,7 +289,7 @@ def buscar_texto_arquivos(termo, pasta="."):
                     achados_arq = 0
                     for num, linha in enumerate(f, start=1):
                         if q_low in linha.lower():
-                            linhas.append(f"{caminho}:{num}:{linha.strip()[:160]}")
+                            linhas.append(sanitizar_segredos(f"{caminho}:{num}:{linha.strip()[:160]}"))
                             achados_arq += 1
                             if achados_arq >= 3 or len(linhas) >= 20:
                                 break
