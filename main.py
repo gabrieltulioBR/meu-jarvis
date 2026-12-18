@@ -47,7 +47,7 @@ from core.cognitive_engine import (
     buscar_experiencias_relevantes,
     registrar_experiencia,
 )
-from core.commands import direto
+from core.commands import direto, normalizar
 from core.connectivity import esta_online, iniciar_monitor, parar_monitor, reportar_falha_rede, reportar_sucesso_rede, status_rede
 from core.hud import JanelaFlutuante, TAMANHOS, TOPO
 from core.logger import inicializar_logs, ler_ultimos_logs, log_aviso, log_erro, log_erro_frontend, log_evento
@@ -97,7 +97,7 @@ from core.tools import (
     selecionar_ferramentas_ollama,
     selecionar_ferramentas_para_texto,
 )
-from core.voice import VoiceEngine
+from core.voice import WAKE, VoiceEngine
 
 _GATILHOS_CONTEXTO_TELA = re.compile(
     r"\b("
@@ -122,10 +122,49 @@ _RE_ACAO_PC_CRITICA = re.compile(
     r"\b("
     r"fech[ae](?:r)?|encerr[ae](?:r)?|mat[ae](?:r)?|"
     r"abr[ae](?:r)?|clic[ae](?:r)?|digit[ae](?:r)?|pression[ae](?:r)?|"
-    r"envia(?:r)?|manda(?:r)?|apag[ae](?:r)?|delet[ae](?:r)?"
+    r"apag(?:a|ar|ue|e)|delet[ae](?:r)?"
     r")\b",
     re.I,
 )
+# "manda"/"envia" sozinhos são ambíguos ("me manda uma piada"): só contam como ação com objeto
+# de envio real (mensagem, arquivo, WhatsApp...) ou destinatário ("pra Ana").
+_RE_VERBO_ENVIO = re.compile(r"\b(envi[ae](?:r)?|mand[ae](?:r)?)\b", re.I)
+_RE_OBJETO_ENVIO = re.compile(
+    r"\b(mensagem|msg|whats\w*|zap|e-?mail|arquivo|foto|imagem|audio|áudio|documento|pdf)\b"
+    r"|\b(?:pra|para|pro|pros|pras)\s+(?!mim\b|eu\b|gente\b|n[oó]s\b|voc[eê]\b)[a-zà-ú]{2,}",
+    re.I,
+)
+# Texto que AFIRMA ter feito a ação. Depois da tentativa forçada (tool_choice="required"), texto
+# sem ferramenta só é descartado se afirmar sucesso; pergunta/esclarecimento ("para quem envio?",
+# "vi Ana na tela") é resposta honesta e passa.
+_RE_AFIRMA_SUCESSO = re.compile(
+    r"\b(feito|pronto|prontinho|done|conclu[ií]d[oa]s?|enviad[oa]s?|mandad[oa]s?|fechad[oa]s?|"
+    r"abert[oa]s?|apagad[oa]s?|deletad[oa]s?|encerrad[oa]s?|executad[oa]s?|clicad[oa]s?|"
+    r"enviei|mandei|fechei|abri|apaguei|deletei|encerrei|cliquei|digitei|executei|"
+    r"fechando|abrindo|enviando|mandando|apagando|encerrando)\b",
+    re.I,
+)
+# Quantos provedores a trava anti-mentira tenta antes de responder honesto (não gasta a fila toda).
+_MAX_PROVEDORES_ANTI_MENTIRA = 2
+RESPOSTA_SEM_TOOL = "Não consegui acionar a ferramenta para executar essa ação."
+# "sim" / "pode mandar" depois de um pedido de confirmação do Jarvis.
+_RE_CONFIRMACAO_CURTA = re.compile(
+    r"^(?:sim|s|pode|pode sim|pode mandar|pode enviar|pode ir|pode fazer|manda|envia|confirmo|"
+    r"confirmado|confirma|ok|isso|isso mesmo|claro|positivo|fechou|beleza|vai)$"
+)
+_RE_PEDIU_CONFIRMACAO = re.compile(
+    r"confirm|\(sim/n[aã]o\)|\bposso (?:enviar|mandar|apagar|fechar|executar|prosseguir|continuar)"
+    r"|\bdeseja que eu\b|\bquer que eu (?:envie|mande|apague|feche|execute|prossiga)|\bdevo (?:enviar|mandar|apagar)",
+    re.I,
+)
+
+
+def eh_pedido_acao_pc(texto) -> bool:
+    """Pedido de AÇÃO real no PC/app (abrir, fechar, clicar, apagar, enviar mensagem...)."""
+    t = str(texto or "")
+    if _RE_ACAO_PC_CRITICA.search(t):
+        return True
+    return bool(_RE_VERBO_ENVIO.search(t) and _RE_OBJETO_ENVIO.search(t))
 
 
 _PADRAO_SEGREDO = re.compile(
@@ -629,6 +668,26 @@ class Cerebro:
         except Exception:
             return {}
 
+    def _pedido_herdado_da_confirmacao(self, texto) -> str:
+        """Se `texto` é um "sim" curto e a última fala do Jarvis pediu confirmação, devolve o
+        pedido anterior do usuário (para herdar ferramentas e a trava anti-mentira). Senão, ""."""
+        t = normalizar(WAKE.sub("", str(texto or ""))).strip(" ,.!?")
+        if not _RE_CONFIRMACAO_CURTA.match(t):
+            return ""
+        hist = (
+            self.cache_sessao.ultimas_mensagens(limite_turnos=6, max_chars=6000)
+            if self.cache_sessao.total_turnos
+            else list(self.historico[-6:])
+        )
+        if not hist or hist[-1].get("role") != "assistant":
+            return ""
+        if not _RE_PEDIU_CONFIRMACAO.search(str(hist[-1].get("content") or "")):
+            return ""
+        for m in reversed(hist[:-1]):
+            if m.get("role") == "user" and str(m.get("content") or "").strip():
+                return str(m["content"]).strip()[:600]
+        return ""
+
     @staticmethod
     def _deve_parar_por_confirmacao(texto_res) -> bool:
         low = str(texto_res or "").lower()
@@ -778,8 +837,14 @@ class Cerebro:
         pedido_doc = self._eh_pedido_documento(texto)
         # BUG 1 (anti-mentira de ação): conta tools REALMENTE executadas neste turno; se o pedido
         # for uma ação crítica de PC e nenhuma tool rodar, nunca aceitamos texto do modelo fingindo sucesso.
-        pedido_acao_pc = bool(_RE_ACAO_PC_CRITICA.search(str(texto or "")))
+        # Só ferramentas que o MODELO pediu contam; a inspeção automática de tela feita pelo
+        # Jarvis antes do modelo não prova que a ação pedida foi executada.
+        # "sim" após um pedido de confirmação herda a intenção anterior (tools + trava).
+        pedido_herdado = self._pedido_herdado_da_confirmacao(texto)
+        texto_intencao = f"{pedido_herdado}\n{texto}" if pedido_herdado else texto
+        pedido_acao_pc = eh_pedido_acao_pc(texto_intencao)
         tools_executadas_total = 0
+        provedores_sem_tool = 0
         plano_cog = analisar_intencao_cognitiva(
             texto,
             usar_visao=bool(imagem_usuario_b64 or (isinstance(contexto_skydive, dict) and contexto_skydive.get("ativo"))),
@@ -890,7 +955,6 @@ class Cerebro:
                 if app_mencionado:
                     args_ctx["app_alvo"] = app_mencionado
                 bruto_ctx = executar("inspecionar_janela_ativa", args_ctx)
-                tools_executadas_total += 1
                 texto_ctx, img_ctx = self._extrair_resultado_ferramenta(bruto_ctx)
                 bloco_ctx = (
                     f"[CONTEXTO AUTOMÁTICO DA TELA ATIVA ANTES DA AÇÃO]\n{texto_ctx[:3500]}\n"
@@ -1061,7 +1125,7 @@ class Cerebro:
                         if eh_cliente_real:
                             ollama_url_atual, _, ollama_to = self._config_provedor("Ollama")
                             tools_ol = (
-                                selecionar_ferramentas_ollama(texto, self._OLLAMA_TOOLS_LOCAIS)
+                                selecionar_ferramentas_ollama(texto_intencao, self._OLLAMA_TOOLS_LOCAIS)
                                 if passo < self.MAX_PASSOS_AGENTE
                                 else []
                             )
@@ -1115,7 +1179,7 @@ class Cerebro:
                     else:
                         if passo < self.MAX_PASSOS_AGENTE:
                             args.update(
-                                tools=selecionar_ferramentas_para_texto(texto, usar_visao=usar_visao),
+                                tools=selecionar_ferramentas_para_texto(texto_intencao, usar_visao=usar_visao),
                                 tool_choice=("required" if forcar_tool_obrigatorio else "auto"),
                             )
                         msg = cliente.chat.completions.create(**args).choices[0].message
@@ -1157,11 +1221,19 @@ class Cerebro:
                             if not forcar_tool_obrigatorio and passo < self.MAX_PASSOS_AGENTE:
                                 forcar_tool_obrigatorio = True
                                 continue
+                            if not _RE_AFIRMA_SUCESSO.search(conteudo_bruto):
+                                # Mesmo forçado, respondeu sem afirmar que fez: é pergunta/esclarecimento.
+                                resposta = self._deduplicar_texto(restaurar_do_escudo(conteudo_bruto, mapa_pii))
+                                if resposta:
+                                    return resposta, nome
+                            provedores_sem_tool += 1
                             log_aviso(
                                 "cerebro",
                                 f"Anti-mentira: {nome}/{modelo_passo} respondeu texto sem tool_calls para pedido de ação "
-                                f"('{texto[:60]}'); descartando resposta e tentando próximo provedor.",
+                                f"('{texto[:60]}'); descartando resposta ({provedores_sem_tool}/{_MAX_PROVEDORES_ANTI_MENTIRA}).",
                             )
+                            if provedores_sem_tool >= _MAX_PROVEDORES_ANTI_MENTIRA:
+                                return RESPOSTA_SEM_TOOL, "Sem tool"
                             break
                         resposta = self._deduplicar_texto(restaurar_do_escudo(conteudo_bruto, mapa_pii))
                         if resposta:
@@ -1255,7 +1327,6 @@ class Cerebro:
                             if app_mencionado:
                                 args_rec["app_alvo"] = app_mencionado
                             bruto_rec = executar("inspecionar_janela_ativa", args_rec)
-                            tools_executadas_total += 1
                             txt_rec, img_rec = self._extrair_resultado_ferramenta(bruto_rec)
                             if img_rec:
                                 ultima_imagem = img_rec
@@ -1323,7 +1394,7 @@ class Cerebro:
         # BUG 1 — esgotou toda a fila de provedores e NENHUMA tool rodou para um pedido de ação:
         # nunca inventar sucesso. Resposta honesta em vez de qualquer texto do modelo.
         if pedido_acao_pc and tools_executadas_total == 0:
-            return "Não consegui acionar a ferramenta para executar essa ação.", "Sem tool"
+            return RESPOSTA_SEM_TOOL, "Sem tool"
         if not online_agora:
             try:
                 achado_local = buscar_memorias_fts(texto, limite=3)

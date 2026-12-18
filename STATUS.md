@@ -26,7 +26,14 @@ comandos destrutivos); abrir/fechar app, print e consultas automáticos. Binári
   atualizados. +8 testes. Real: Calculadora aberta (janela confirmada 0,3 s) e fechada. pytest 125/4/1x.
 - [ ] 1.4 Anti-mentira: só tools de ação contam; confirmação pendente herda tools; teto de provedores.
 - [ ] 1.5 MCP pelo dispatcher + aprovação só para sensíveis.
-Próximo passo exato: 1.4 anti-mentira (testes em tests/test_anti_mentira.py; main.py Cerebro.responder).
+- [x] 1.4 anti-mentira: inspeção automática de tela não conta como ação; "sim" após pedido de
+  confirmação herda o pedido anterior (tools + trava); trava tenta no máx. 2 provedores; após a
+  tentativa forçada, texto só é descartado se AFIRMAR sucesso (pergunta/esclarecimento passa);
+  "manda/envia" só é ação com objeto/destinatário ("me manda uma piada" não força tool);
+  "apague" passou a ser detectado. tests/test_anti_mentira.py (13). pytest 137/4/1x.
+
+Próximo passo exato: 1.5 (MCP via executar_ferramenta_estruturada + WhatsApp MCP exige confirmar="SIM";
+modo de aprovação padrão = só sensíveis; hooks.py:98 and→or).
 
 ## Sessão 2026-12-17 (cérebro em grafo + rede neural Canvas 2D)
 - `core/memoria_grafo.py` (novo, stdlib): tabelas `grafo_nos`/`grafo_arestas` (+índices) no `jarvis_memory.db`; `registrar_relacao` (upsert de nós NOCASE, `peso += 1` por reforço), `extrair_e_salvar_texto` (regex PT-BR sem LLM; ignora segredos e textos >600 chars), `consultar_contexto_grafo` (BFS até 2 saltos, ordem por peso, incrementa `acessos`, retorna `(resumo<=400, nós)`; vazio -> `("", [])`).
