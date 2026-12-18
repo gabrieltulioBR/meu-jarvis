@@ -169,6 +169,9 @@ def comando_toca_arquivo_protegido(comando) -> bool:
         limpo = tok.strip("\"'")
         if caminho_protegido(limpo):
             return True
-        if le_conteudo and _curinga_casa_secreto(limpo):
-            return True
+        if _curinga_casa_secreto(limpo):
+            # Curinga só de metacaracteres ("*", "?", "*.*") é inofensivo fora de um comando que
+            # lê conteúdo ("Format-List *"). Com letras ("j*", ".e*", "pref*") continua sempre barrado.
+            if le_conteudo or re.search(r"[A-Za-z0-9_.]", limpo.replace("*", "").replace("?", "")):
+                return True
     return False

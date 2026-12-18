@@ -130,7 +130,6 @@ def test_buscar_texto_arquivos_recusa_alvo_protegido_ou_arquivo(tmp_path):
         "[System.Environment]::OSVersion",
         "\"{0:N2}\" -f 3.14",
         "(Get-Date) -replace '2026','26'",
-        "Get-Process j*",
         "(Get-Content notas.txt) -replace 'a','b'",
         "Get-Service | Where-Object Status -eq Running | Sort-Object Name -Descending",
     ],
@@ -155,4 +154,9 @@ def test_curinga_amplo_ou_nome_montado_em_leitura_continua_bloqueado(cmd):
     ],
 )
 def test_operador_com_leitura_dotnet_ou_caminho_calculado_bloqueia(cmd):
+    assert comando_toca_arquivo_protegido(cmd)
+
+
+@pytest.mark.parametrize("cmd", ["Get-ChildItem .e*", "Get-Process j*", "ls pref*.json"])
+def test_curinga_com_letras_que_casa_segredo_e_sempre_bloqueado(cmd):
     assert comando_toca_arquivo_protegido(cmd)
