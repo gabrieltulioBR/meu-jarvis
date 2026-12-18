@@ -143,3 +143,16 @@ def test_powershell_comum_nao_e_tratado_como_ofuscacao(cmd):
 @pytest.mark.parametrize("cmd", ["gc *", "Get-Content *", "gc ('.e' + 'nv')", "gc ('.e^nv')", "cat (\"{0}nv\" -f '.e')"])
 def test_curinga_amplo_ou_nome_montado_em_leitura_continua_bloqueado(cmd):
     assert comando_toca_arquivo_protegido(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "[IO.File]::ReadAllText((\"{0}nv\" -f 'x'))",
+        "[System.IO.File]::ReadAllText(('a' -join 'b'))",
+        "gc -Path:('x' -replace 'x','y')",
+        "Get-Content -LiteralPath:$p -f",
+    ],
+)
+def test_operador_com_leitura_dotnet_ou_caminho_calculado_bloqueia(cmd):
+    assert comando_toca_arquivo_protegido(cmd)

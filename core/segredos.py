@@ -112,15 +112,20 @@ _RE_LE_CONTEUDO = re.compile(
 # Cmdlet que lê/copia recebendo um caminho CALCULADO: "gc ('.xnv' -replace ...)" ou "gc $p".
 _RE_LE_CAMINHO_CALCULADO = re.compile(
     r"(?<![\w-])(?:get-content|gc|cat|type|more|select-string|sls|copy-item|copy|cp|move-item|move|mv|"
-    r"import-csv|import-clixml|get-filehash)\s+(?:-\w+\s+\S+\s+)*[($]",
+    r"import-csv|import-clixml|get-filehash)\s+(?:-\w+(?::\S+)?\s+(?:\S+\s+)?)*(?:-\w+:)?[($]",
     re.I,
 )
+
+
+# Leitura via .NET ([IO.File]::ReadAllText, .OpenText, .ReadToEnd): com operador de montagem
+# no mesmo comando o caminho não é verificável; recusa (uso legítimo é raro em consulta simples).
+_RE_LEITURA_DOTNET = re.compile(r"\[\s*(?:system\.)?io\.|readall\w*|\.opentext|\.readtoend|streamreader", re.I)
 
 
 def _monta_nome_secreto(texto: str) -> bool:
     """Operador de montagem (-f, -replace, -join, ^) junto de pedaços de um nome secreto
     ou de um caminho calculado passado a um cmdlet que lê arquivo."""
-    if _RE_LE_CAMINHO_CALCULADO.search(texto):
+    if _RE_LE_CAMINHO_CALCULADO.search(texto) or _RE_LEITURA_DOTNET.search(texto):
         return True
     limpo = re.sub(r"[\^`\"'+\s]", "", texto)
     if _RE_NOME_NO_TEXTO.search(limpo):
