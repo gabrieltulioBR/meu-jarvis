@@ -1424,6 +1424,8 @@ class JarvisAPI:
         self._modo_aprovacao = MODO_APROVACAO_PADRAO  # "sensiveis" | "perguntar" | "chat" | "tudo"
         self._modo_app_principal = False
         self._flutuante_visivel = True
+        self._studio_minimizado = False
+        self._ultimo_js_visual = {}
         self._hud = None
         self._lock = threading.Lock()
         self._processando = 0
@@ -1546,19 +1548,50 @@ class JarvisAPI:
             modos.append("piper")
         return modos
 
+    # Eventos puramente visuais/transitórios: só a janela VISÍVEL precisa deles (a oculta não
+    # desenha nada). O último valor de cada um é guardado e reenviado quando a janela reaparece.
+    # Mensagens, avisos e notificações continuam indo às duas janelas (precisam de histórico).
+    _JS_SO_VISIVEL = frozenset({
+        "nivelAudio", "voiceModalNivel", "voiceModalEstado", "estado", "progressoAcao",
+        "estadoChamada", "wakeArmado", "eventoCerebro", "stats", "conectividade",
+        "workerStatus", "skydiveStatus", "microfone", "motorVoz", "rotaIA",
+    })
+
+    def _janelas_visiveis(self):
+        """Janelas que o usuário está vendo agora: barra flutuante e/ou Studio não minimizado."""
+        janelas = []
+        if self._window is not None and getattr(self, "_flutuante_visivel", True):
+            janelas.append(self._window)
+        studio = self._studio_window
+        if studio is not None and not getattr(self, "_studio_minimizado", False):
+            janelas.append(studio)
+        return janelas
+
+    def _reenviar_estado_visual(self, janela):
+        """Entrega a uma janela que acabou de aparecer o último estado visual que ela não recebeu."""
+        if janela is None or self._stop.is_set():
+            return
+        for script in list(getattr(self, "_ultimo_js_visual", {}).values()):
+            try:
+                janela.run_js(script)
+            except Exception:
+                pass
+
     def _js(self, fn, *args):
         if self._stop.is_set():
             return
         payload = json.dumps(args)
         script = f"if (typeof window.{fn} === 'function') window.{fn}(...{payload});"
-        if self._window:
+        if fn in self._JS_SO_VISIVEL:
+            self._ultimo_js_visual[fn] = script
+            alvos = self._janelas_visiveis() or ([self._window] if self._window else [])
+        else:
+            alvos = [self._window] if self._window else []
+            if self._studio_window and fn != "expandir":
+                alvos.append(self._studio_window)
+        for alvo in alvos:
             try:
-                self._window.run_js(script)
-            except Exception:
-                pass
-        if self._studio_window and fn != "expandir":
-            try:
-                self._studio_window.run_js(script)
+                alvo.run_js(script)
             except Exception:
                 pass
 
@@ -1761,6 +1794,7 @@ class JarvisAPI:
                     self._window.run_js("if (typeof window.expandir === 'function') window.expandir(true);")
             except Exception:
                 pass
+            self._reenviar_estado_visual(self._window)
         return True
 
     def _sair_modo_flutuante(self):
@@ -1777,11 +1811,14 @@ class JarvisAPI:
 
     def _ao_minimizar_studio(self):
         """Handler automático ao minimizar o Chat principal: ativa a barra flutuante animada no topo."""
+        self._studio_minimizado = True
         if not self._stop.is_set():
             self._entrar_modo_flutuante(iniciar_chamada=False)
 
     def _ao_restaurar_studio(self):
         """Handler automático ao restaurar o Chat principal: recolhe a barra flutuante com transição."""
+        self._studio_minimizado = False
+        self._reenviar_estado_visual(self._studio_window)
         if not self._stop.is_set() and self._modo_app_principal:
             self._sair_modo_flutuante()
 
@@ -1811,6 +1848,8 @@ class JarvisAPI:
                     self._studio_window.show()
                 except Exception:
                     pass
+                self._studio_minimizado = False
+                self._reenviar_estado_visual(self._studio_window)
                 self._sair_modo_flutuante()
                 self._js_studio("irParaSecao", str(secao or "chats"))
                 self._js_studio("chatsAtualizados")

@@ -172,6 +172,11 @@ IMPLEMENTAÇÃO completa — os 4 ajustes do pedido 7b61 estão aplicados e vali
   arquivos locais intactos); `.gitignore`: temp/, graphify-out/, model-pt/, vozes/clipes_studio/. `teste-janela.py`
   MANTIDO na raiz (citado em README/CONTRIBUTING/GEMINI/LEIA-ME e importa `main`). Em clone novo, `model-pt/` e
   `vozes/` precisam ser restaurados à mão. pytest 281/4/1x.
-- [ ] 2.3 CPU/RAM UI (orb.js, rede_neural.js, _js)
+- [x] 2.3 CPU/RAM UI: `orb.js` desenha só orbes visíveis (IntersectionObserver + layout), 30 FPS, sem rAF quando
+  nada aparece/`document.hidden`; `rede_neural.js` pausa de verdade (cancela rAF) oculta/minimizada;
+  `main._js` manda eventos visuais só à janela visível (mensagens/avisos seguem nas duas) e reenvia o último
+  estado quando a janela reaparece. Revisão de segurança: `comando_toca_arquivo_protegido` agora cobre curinga,
+  concatenação, acento grave, -EncodedCommand e iex (defesa em camadas; proteção forte = ACL, fora do escopo).
+  pytest 296/4/1x. Validação visual no app real NÃO feita (sem sessão gráfica).
 - [ ] 2.4 DB_PATH único + core/cerebro/
 - [ ] 2.5 validação, CLAUDE.md, push

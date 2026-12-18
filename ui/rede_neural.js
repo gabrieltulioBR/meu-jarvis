@@ -164,25 +164,32 @@
     ctx.restore();
   }
 
-  // ---- loop 30 FPS com pausa em document.hidden ----
-  let raf = 0, ultimo = 0;
+  // ---- loop 30 FPS com pausa REAL: sem rAF agendado quando oculta/minimizada/fora do layout ----
+  let raf = 0, ultimo = 0, noLayout = false;
+  const deveRodar = () => !document.hidden && noLayout;
   function loop(agora) {
     raf = 0;
-    if (document.hidden) return;
+    if (!deveRodar()) return; // não reagenda: CPU zero até acordar()
     raf = requestAnimationFrame(loop);
     if (agora - ultimo < FRAME_MS) return;
     const dt = Math.min(0.1, (agora - ultimo) / 1000 || 0.03);
     ultimo = agora;
-    if (canvas.offsetParent === null) return; // oculto no layout (mini/barra): não gasta CPU
     passo(dt);
     desenhar();
   }
-  function iniciar() { if (!raf && !document.hidden) { ultimo = performance.now(); raf = requestAnimationFrame(loop); } }
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { if (raf) cancelAnimationFrame(raf); raf = 0; } else iniciar();
-  });
+  function acordar() { if (!raf && deveRodar()) { ultimo = performance.now(); raf = requestAnimationFrame(loop); } }
+  function pausar() { if (raf) cancelAnimationFrame(raf); raf = 0; }
+  function reavaliar() { if (deveRodar()) acordar(); else pausar(); }
+  document.addEventListener("visibilitychange", reavaliar);
+  // Visível no layout = não está display:none (mini/barra) nem fora da viewport.
+  if (typeof IntersectionObserver === "function") {
+    new IntersectionObserver((es) => { noLayout = es.some((e) => e.isIntersecting) && canvas.offsetParent !== null; reavaliar(); })
+      .observe(canvas);
+  } else {
+    noLayout = true;
+  }
 
   document.body.classList.add("rede-neural-ativa");
   window.__redeNeural = { setEstado, setNivel, ativarMemoria, ativarAcao, ativarProvedor };
-  iniciar();
+  reavaliar();
 })();

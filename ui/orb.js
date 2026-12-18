@@ -291,15 +291,52 @@
     if (el) orbes.push(new OrbeJarvis(el, tam, mini));
   }
 
-  let ultimoFrame = performance.now();
+  // ---- Loop: só orbes VISÍVEIS, 30 FPS, pausa total (sem rAF) quando nada aparece ----
+  // "Visível" = canvas com área no layout (display:none da rede neural ativa / janela mini
+  // escondida => fora) e intersectando a viewport. document.hidden pausa tudo.
+  const FRAME_MS = 1000 / 30;
+  const visiveis = new Set();
+  let raf = 0;
+  let ultimoFrame = 0;
+
   function loop(agora) {
+    raf = 0;
+    if (document.hidden || visiveis.size === 0) return; // pausa de verdade: nenhum rAF agendado
+    raf = requestAnimationFrame(loop);
+    if (agora - ultimoFrame < FRAME_MS - 1) return;
     const dt = Math.min(0.05, Math.max(0.001, (agora - ultimoFrame) / 1000));
     ultimoFrame = agora;
-    for (const o of orbes) o.desenhar(dt);
-    requestAnimationFrame(loop);
+    for (const o of visiveis) o.desenhar(dt);
   }
-  if (orbes.length) requestAnimationFrame(loop);
 
+  function acordar() {
+    if (raf || document.hidden || visiveis.size === 0) return;
+    ultimoFrame = performance.now() - FRAME_MS;
+    raf = requestAnimationFrame(loop);
+  }
+
+  function atualizarVisibilidade(orbe, visivel) {
+    const no_layout = !!orbe.canvas && orbe.canvas.offsetParent !== null;
+    if (visivel && no_layout) visiveis.add(orbe);
+    else visiveis.delete(orbe);
+    acordar();
+  }
+
+  const observador = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver((entradas) => {
+        for (const e of entradas) {
+          const orbe = orbes.find((o) => o.canvas === e.target);
+          if (orbe) atualizarVisibilidade(orbe, e.isIntersecting);
+        }
+      })
+    : null;
+  for (const o of orbes) {
+    if (observador) observador.observe(o.canvas);
+    else atualizarVisibilidade(o, true); // sem IntersectionObserver: cai no teste de layout
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { if (raf) cancelAnimationFrame(raf); raf = 0; } else acordar();
+  });
   window.__jarvisOrbController = {
     setEstado(estado) { for (const o of orbes) o.setEstado(estado); },
     setNivel(nivel) { for (const o of orbes) o.setNivel(nivel); },

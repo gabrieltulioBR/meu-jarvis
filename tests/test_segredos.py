@@ -55,13 +55,15 @@ def test_symlink_resolvido(tmp_path):
 @pytest.mark.parametrize(
     "cmd",
     ["Get-Content .env", "type C:\\x\\jarvis_memory.db", "cat preferencias.json", "gc .\\vozes\\owner_voice.json",
-     "Copy-Item owner_face.jpg x.jpg", "dir vozes\\biometric_vault.json", "Get-Content ..\\.env"],
+     "Copy-Item owner_face.jpg x.jpg", "dir vozes\\biometric_vault.json", "Get-Content ..\\.env",
+     "gc .e*", "gc *.env", "gc jarvis_mem*", "gc pref*.json", "gc ('.e'+'nv')", "gc \".e\" + \"nv\"",
+     "gc .e`nv", "powershell -enc ZwBjACAALgBlAG4AdgA=", "iex 'gc .env'", "gc 'owner_voice.json'"],
 )
 def test_powershell_toca_secreto(cmd):
     assert comando_toca_arquivo_protegido(cmd)
 
 
-@pytest.mark.parametrize("cmd", ["Get-Process", "Get-Content .env.example", "$env:PATH", "git status", "echo environment"])
+@pytest.mark.parametrize("cmd", ["Get-Process", "Get-ChildItem *.txt", "Get-Content .env.example", "$env:PATH", "git status", "echo environment"])
 def test_powershell_livre(cmd):
     assert not comando_toca_arquivo_protegido(cmd)
 

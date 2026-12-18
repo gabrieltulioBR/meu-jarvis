@@ -83,12 +83,39 @@ def caminho_protegido(caminho) -> bool:
     return False
 
 
+# Ofuscação que impede ler o NOME no texto: execução de string/base64 e acento grave.
+_RE_OFUSCACAO = re.compile(r"`|(?<![\w-])-e(?:nc(?:odedcommand)?)?\s+[A-Za-z0-9+/=]{8,}|\b(?:iex|invoke-expression)\b", re.I)
+_RE_CURINGA = re.compile(r"[*?\[]")
+_NOMES_PARA_CURINGA = tuple(_NOMES_SECRETOS) + ("biometric_vault",)
+
+
+def _curinga_casa_secreto(tok: str) -> bool:
+    """Token com curinga (.e*, *.env, jarvis_mem*, pref*.json) que casaria com um arquivo secreto."""
+    base = re.split(r"[\\/]", tok.strip("\"'"))[-1].lower()
+    if not _RE_CURINGA.search(base):
+        return False
+    import fnmatch
+
+    return any(fnmatch.fnmatchcase(n, base) or fnmatch.fnmatchcase(n, base + "*") for n in _NOMES_PARA_CURINGA)
+
+
 def comando_toca_arquivo_protegido(comando) -> bool:
-    """True se um comando de shell menciona (por nome ou caminho resolvido) um arquivo secreto."""
+    """True se um comando de shell pode tocar um arquivo secreto.
+
+    Defesa em camadas, NÃO prova: nome no texto, caminho resolvido, curinga que casaria,
+    concatenação de strings ('.e'+'nv') e ofuscação (acento grave, -EncodedCommand, iex) são
+    recusados. A proteção forte (ACL/relocação dos segredos) fica fora do escopo da ferramenta.
+    """
     texto = str(comando or "")
-    if _RE_NOME_NO_TEXTO.search(texto):
+    if _RE_OFUSCACAO.search(texto):
         return True
-    for tok in re.findall(r"[^\s|;,&<>()\"']+", texto):
-        if caminho_protegido(tok):
+    # junta concatenações simples: '.e'+'nv', ".e" + "nv"
+    colado = re.sub(r"[\"']\s*\+\s*[\"']", "", texto)
+    for t in (texto, colado, re.sub(r"[\"']", "", colado)):
+        if _RE_NOME_NO_TEXTO.search(t):
+            return True
+    for tok in re.findall(r"[^\s|;,&<>()]+", colado):
+        limpo = tok.strip("\"'")
+        if caminho_protegido(limpo) or _curinga_casa_secreto(limpo):
             return True
     return False
