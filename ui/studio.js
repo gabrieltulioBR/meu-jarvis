@@ -300,12 +300,16 @@
   }
 
   function renderMensagensAtivas(lista) {
+    // Cards de aprovação pendentes chegam do Python possivelmente ANTES do init do Studio
+    // terminar; limpar o chat sem guardá-los fazia o card sumir e a ação expirar recusada.
+    const cartoes = Array.from(chatMessages.querySelectorAll(".msg-row")).filter((r) => r.querySelector(".approval-card .card-actions"));
     chatMessages.innerHTML = "";
     const msgs = Array.isArray(lista) ? lista : [];
-    if (emptyWelcome) emptyWelcome.hidden = msgs.length > 0;
+    if (emptyWelcome) emptyWelcome.hidden = msgs.length > 0 || cartoes.length > 0;
     for (const m of msgs) {
       appendMensagemDOM(m.role, m.conteudo, m.origem || "", m.ms);
     }
+    for (const c of cartoes) chatMessages.appendChild(c);
     messagesScroll.scrollTop = messagesScroll.scrollHeight;
   }
 

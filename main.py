@@ -2063,7 +2063,11 @@ class JarvisAPI:
         detalhe = json.dumps(args or {}, ensure_ascii=False, indent=2)[:900]
         # Nunca abre diálogo nativo do Windows/Python: a autorização é SEMPRE o card no chat.
         # Só a barra aberta? Abre o Studio (chat) e entrega o card quando a página carregar.
-        if self._studio_window is None and self._window is not None:
+        # Studio minimizado (modo barra flutuante) também precisa voltar: o card numa janela que o
+        # usuário não vê expira em 90 s e a ação é recusada.
+        if (self._studio_window is None and self._window is not None) or (
+            self._studio_window is not None and getattr(self, "_studio_minimizado", False)
+        ):
             try:
                 self.abrir_studio("chats")
             except Exception:
@@ -3037,6 +3041,7 @@ def criar_janela_studio(api, *, oculta=False, secao="chats"):
         background_color="#050608",
     )
     api._studio_window = win
+    api._studio_minimizado = False  # janela nova nunca nasce minimizada (flag velha escondia o Studio)
     api._studio_secao_inicial = str(secao or "chats")
 
     _studio_protegido = {"ok": False}
@@ -3081,6 +3086,7 @@ def criar_janela_studio(api, *, oculta=False, secao="chats"):
         # Nunca encerra o app aqui: somente o comando explícito de sair chama api.fechar().
         with api._studio_lock:
             api._studio_window = None
+            api._studio_minimizado = False
         try:
             win.hide()
         except Exception:
