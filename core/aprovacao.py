@@ -32,14 +32,33 @@ _PS_LEITURA = frozenset(
         "select-object", "where-object", "sort-object", "measure-object", "group-object",
         "format-table", "format-list", "format-wide", "out-string", "convertto-json", "convertto-csv",
         "test-path", "test-connection", "resolve-path", "split-path", "join-path",
-        "hostname", "whoami", "ipconfig", "systeminfo", "tasklist", "ping", "nslookup",
         "ls", "dir", "gci", "gps", "gsv", "pwd",
     }
 )
-# Acesso remoto / credenciais em qualquer cmdlet da lista.
-_PS_OPCAO_PERIGOSA = re.compile(
-    r"^(?:-computername|-cimsession|-session|-credential|-cn|/s|/u|/p)$", re.I
+# Parâmetros PERMITIDOS (nome exato, minúsculo). O PowerShell aceita abreviação ("-Comp" =
+# -ComputerName), então lista de proibidos não serve: qualquer outro "-x" pede confirmação.
+_PS_PARAMETROS_OK = frozenset(
+    {
+        "-name", "-path", "-literalpath", "-first", "-last", "-skip", "-property", "-descending",
+        "-unique", "-recurse", "-depth", "-directory", "-file", "-force", "-filter", "-include",
+        "-exclude", "-classname", "-id", "-status", "-autosize", "-wrap", "-count", "-sum",
+        "-average", "-maximum", "-minimum", "-leaf", "-parent", "-extension", "-pathtype",
+        "-isvalid", "-quiet", "-eq", "-ne", "-gt", "-lt", "-ge", "-le", "-like", "-notlike",
+        "-match", "-contains",
+    }
 )
+# Comandos nativos: só com estes argumentos EXATOS ("ipconfig /release" e "/flushdns" alteram a
+# rede; "hostname x" tenta renomear; "ping -t" não termina). None = aceita 1 host simples.
+_NATIVOS_ARGS_OK = {
+    "hostname": {()},
+    "whoami": {(), ("/user",), ("/groups",), ("/priv",), ("/all",)},
+    "ipconfig": {(), ("/all",)},
+    "systeminfo": {()},
+    "tasklist": {(), ("/v",), ("/svc",)},
+    "ping": None,
+    "nslookup": None,
+}
+_HOST_SIMPLES = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,252}$")
 
 _GIT_LEITURA = re.compile(
     r"^git\s+(?:status|log|diff|show|blame|shortlog|describe|rev-parse|ls-files|ls-tree|"
@@ -55,7 +74,7 @@ _GIT_ESCRITA_EMBUTIDA = re.compile(r"\s(?:-d|-D|-m|-M|--delete|--move|--set-upst
 _GIT_OPCAO_PERIGOSA = re.compile(
     r"^(?:-o|--output(?:=.*)?|--ext-diff|--textconv|--exec(?:=.*)?|--upload-pack(?:=.*)?|"
     r"--receive-pack(?:=.*)?|-c|--config(?:-env)?(?:=.*)?|--git-dir(?:=.*)?|--work-tree(?:=.*)?|"
-    r"--exec-path(?:=.*)?|--open-files-in-pager|-O.*|--run|--web|-w|--show-token|-t)$"
+    r"--exec-path(?:=.*)?|--open-files-in-pager|-O.*|--run|--web|-w|--show-token|-t|--no-index)$"
 )
 
 # Só caracteres de comando simples. Fica de fora: quebra de linha (2º comando escondido),
@@ -87,12 +106,28 @@ def _powershell_so_leitura(cmd: str) -> bool:
         return False
     for etapa in c.split("|"):
         partes = etapa.split()
-        if not partes or partes[0].lower() not in _PS_LEITURA:
+        if not partes:
             return False
-        for tok in partes[1:]:
-            if _PS_OPCAO_PERIGOSA.match(tok):
+        nome, args = partes[0].lower(), partes[1:]
+        if nome in _NATIVOS_ARGS_OK:
+            permitidos = _NATIVOS_ARGS_OK[nome]
+            if permitidos is None:
+                if len(args) != 1 or not _HOST_SIMPLES.match(args[0]):
+                    return False
+            elif tuple(a.lower() for a in args) not in permitidos:
+                return False
+            continue
+        if nome not in _PS_LEITURA:
+            return False
+        for tok in args:
+            if tok.startswith("-") and tok.lower() not in _PS_PARAMETROS_OK:
+                return False
+            if tok.startswith(("/", "\\")):
+                # Caminho começando com barra: UNC/dispositivo (\\srv, \/srv, //srv) ou raiz.
                 return False
             if ":" in tok and not _DOIS_PONTOS_PS_OK.match(tok):
+                return False
+            if "\\\\" in tok.replace("/", "\\"):
                 return False
     return True
 
@@ -105,8 +140,13 @@ def _git_so_leitura(cmd: str) -> bool:
     c = " ".join(bruto.split())
     if _GIT_ESCRITA_EMBUTIDA.search(c):
         return False
-    if any(_GIT_OPCAO_PERIGOSA.match(tok) for tok in c.split()[1:]):
-        return False
+    for tok in c.split()[1:]:
+        if _GIT_OPCAO_PERIGOSA.match(tok):
+            return False
+        # Só caminhos RELATIVOS dentro do repositório: nada de absoluto, raiz, UNC ou "..".
+        alvo = tok.split(":", 1)[1] if (":" in tok and not tok.startswith("-")) else tok
+        if re.match(r"^[A-Za-z]:", tok) or alvo.startswith(("/", "\\")) or ".." in tok:
+            return False
     return bool(_GIT_LEITURA.match(c))
 
 

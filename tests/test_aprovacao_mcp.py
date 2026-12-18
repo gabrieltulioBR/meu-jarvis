@@ -63,6 +63,19 @@ SENSIVEIS = [
     ("executar_powershell", {"comando": "Get-ChildItem \\\\atacante\\share"}),
     ("executar_powershell", {"comando": "Get-Process -ComputerName servidor"}),
     ("executar_powershell", {"comando": "tasklist /s servidor /u adm /p x"}),
+    # 4ª revisão: opções por ALLOWLIST, argumentos de comandos nativos fixos
+    ("executar_powershell", {"comando": "Get-Process -Comp servidor"}),
+    ("executar_powershell", {"comando": "Get-Service -Cred adm"}),
+    ("executar_powershell", {"comando": "ipconfig /release"}),
+    ("executar_powershell", {"comando": "ipconfig /flushdns"}),
+    ("executar_powershell", {"comando": "hostname novonome"}),
+    ("executar_powershell", {"comando": "ping -t 8.8.8.8"}),
+    ("executar_powershell", {"comando": "Get-ChildItem \\/servidor\\share"}),
+    ("executar_powershell", {"comando": "Get-ChildItem /\\servidor/share"}),
+    ("executar_git_gh", {"comando": "git diff --no-index C:\\Users\\x\\a.txt b.txt"}),
+    ("executar_git_gh", {"comando": "git diff C:\\Users\\x\\a.txt"}),
+    ("executar_git_gh", {"comando": "git show HEAD:../fora.txt"}),
+    ("executar_git_gh", {"comando": "git log /etc/x"}),
 ]
 AUTOMATICAS = [
     ("abrir_app", {"alvo": "calculadora"}),
@@ -82,6 +95,9 @@ AUTOMATICAS = [
     ("executar_git_gh", {"comando": "git show HEAD^"}),
     ("executar_powershell", {"comando": "Get-Service | Where-Object Status -eq Running"}),
     ("executar_powershell", {"comando": "ipconfig /all"}),
+    ("executar_powershell", {"comando": "ping 8.8.8.8"}),
+    ("executar_powershell", {"comando": "Get-ChildItem C:\\temp -Recurse -File | Measure-Object"}),
+    ("executar_git_gh", {"comando": "git diff core/aprovacao.py"}),
 ]
 
 
