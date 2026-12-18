@@ -112,7 +112,7 @@ _RE_LE_CONTEUDO = re.compile(
 # Cmdlet que lê/copia recebendo um caminho CALCULADO: "gc ('.xnv' -replace ...)" ou "gc $p".
 _RE_LE_CAMINHO_CALCULADO = re.compile(
     r"(?<![\w-])(?:get-content|gc|cat|type|more|select-string|sls|copy-item|copy|cp|move-item|move|mv|"
-    r"import-csv|import-clixml|get-filehash)\s+(?:-\w+(?::\S+)?\s+(?:\S+\s+)?)*(?:-\w+:)?[($]",
+    r"import-csv|import-clixml|get-filehash)\s+(?:-\w+(?::\S+)?\s+(?:(?!-)[^\s($]\S*\s+)?)*(?:-\w+:)?[($]",
     re.I,
 )
 

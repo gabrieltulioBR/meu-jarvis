@@ -160,3 +160,12 @@ def test_operador_com_leitura_dotnet_ou_caminho_calculado_bloqueia(cmd):
 @pytest.mark.parametrize("cmd", ["Get-ChildItem .e*", "Get-Process j*", "ls pref*.json"])
 def test_curinga_com_letras_que_casa_segredo_e_sempre_bloqueado(cmd):
     assert comando_toca_arquivo_protegido(cmd)
+
+
+def test_regex_de_caminho_calculado_nao_tem_backtracking_catastrofico():
+    import time
+
+    for ruim in ("gc " + "-a x " * 400 + "z", "gc " + "-a " * 800 + "z", "gc " + "-a:b " * 600 + "z"):
+        ini = time.perf_counter()
+        comando_toca_arquivo_protegido(ruim)
+        assert time.perf_counter() - ini < 1.0
