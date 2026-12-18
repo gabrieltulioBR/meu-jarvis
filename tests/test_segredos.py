@@ -120,3 +120,26 @@ def test_buscar_texto_arquivos_recusa_alvo_protegido_ou_arquivo(tmp_path):
     assert "pasta" in web_system.buscar_texto_arquivos("palavra_xyz", str(tmp_path / "ok.txt"))
     # termo com cara de opção/regex não quebra a busca (-F, -e)
     assert "Nenhuma" in web_system.buscar_texto_arquivos("-palavra|(", str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "Get-Process | Format-List *",
+        "Get-ChildItem | Where-Object Name -match \"^a\"",
+        "[System.Environment]::OSVersion",
+        "\"{0:N2}\" -f 3.14",
+        "(Get-Date) -replace '2026','26'",
+        "Get-Process j*",
+        "(Get-Content notas.txt) -replace 'a','b'",
+        "Get-Service | Where-Object Status -eq Running | Sort-Object Name -Descending",
+    ],
+)
+def test_powershell_comum_nao_e_tratado_como_ofuscacao(cmd):
+    """Revisão 3: operadores/curingas comuns não podem virar 'arquivo protegido'."""
+    assert not comando_toca_arquivo_protegido(cmd)
+
+
+@pytest.mark.parametrize("cmd", ["gc *", "Get-Content *", "gc ('.e' + 'nv')", "gc ('.e^nv')", "cat (\"{0}nv\" -f '.e')"])
+def test_curinga_amplo_ou_nome_montado_em_leitura_continua_bloqueado(cmd):
+    assert comando_toca_arquivo_protegido(cmd)
