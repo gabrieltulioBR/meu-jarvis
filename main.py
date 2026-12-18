@@ -1192,7 +1192,7 @@ class JarvisAPI:
         self._ia.on_evento = lambda tipo, dados: self._js("eventoCerebro", tipo, dados)
         self._sair = False
         self._movimento = "vivo"
-        self._modo_autonomo = True
+        self._modo_autonomo = False  # derivado de _modo_aprovacao == "tudo" (ver abaixo)
         self._modo_admin = False
         self._face_auth = False
         self._voice_auth = False
@@ -1232,8 +1232,6 @@ class JarvisAPI:
             self._voice.modo = pref.get("voz") if pref.get("voz") in modos else padrao
             self._voice.modo_wake = bool(pref.get("wake"))
             self._local_stt |= bool(pref.get("local_stt"))
-            if "modo_autonomo" in pref:
-                self._modo_autonomo = bool(pref.get("modo_autonomo"))
             if pref.get("modo_aprovacao") in MODOS_APROVACAO:
                 self._modo_aprovacao = pref["modo_aprovacao"]
             if self._modo_aprovacao == "tudo" and not pref.get("aprovacao_sensiveis_migrada"):
@@ -1260,6 +1258,8 @@ class JarvisAPI:
                 self._movimento = pref["movimento"]
         except (OSError, ValueError, AttributeError):
             pass
+        # "Autônomo" é só o espelho do modo de aprovação: nunca uma 2ª fonte de verdade.
+        self._modo_autonomo = self._modo_aprovacao == "tudo"
         # GARANTIA DE SEGURANÇA: o microfone NÃO deve estar ligado na inicialização.
         # Ele só abre após dupla palma (core/wake_double_clap.py) ou clique manual
         # no botão de voz (toggleMic) — evita "escuta fantasma" de áudio ambiente.
@@ -2223,13 +2223,12 @@ class JarvisAPI:
         elif self._voice.mic_ativo:
             self._voice.groq = self._ia.cliente("Groq")
         self._movimento = movimento
-        if modo_autonomo is not None:
-            self._modo_autonomo = bool(modo_autonomo)
-            # Checkbox "autônomo" = Acesso total; desligá-lo volta ao padrão (só sensíveis).
-            if self._modo_autonomo:
-                self._modo_aprovacao = "tudo"
-            elif self._modo_aprovacao == "tudo":
-                self._modo_aprovacao = MODO_APROVACAO_PADRAO
+        if modo_autonomo is not None and bool(modo_autonomo) != (self._modo_aprovacao == "tudo"):
+            # O checkbox "autônomo" (= Acesso total) só age quando o usuário o MUDA. Salvar outro
+            # ajuste reenvia o valor atual e não pode sobrescrever o modo escolhido
+            # (sensíveis / perguntar / chat / tudo).
+            self._modo_aprovacao = "tudo" if modo_autonomo else MODO_APROVACAO_PADRAO
+        self._modo_autonomo = self._modo_aprovacao == "tudo"
         if modo_admin is not None:
             self._modo_admin = bool(modo_admin)
         if face_auth is not None:
