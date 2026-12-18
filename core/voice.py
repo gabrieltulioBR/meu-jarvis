@@ -41,7 +41,32 @@ POS_PADDING_SILENCIO_FRAMES = 3  # 150 ms de padding final limpo
 MIN_VOZ_FRAMES = 5  # 250 ms mínimos de fala ativa para filtrar ruídos curtos
 MAX_FALA_FRAMES = 240  # 12 s máximos por turno para nunca travar em ruído contínuo
 RETOMADA_MIC_APOS_ERRO_S = 0.6  # atraso antes de reabrir o stream após erro transitório de áudio
+RETOMADA_MIC_MAX_S = 15.0  # teto do backoff crescente entre tentativas de reabrir o microfone
+REINICIAR_PORTAUDIO_A_CADA = 3  # a partir da 3ª falha seguida (e a cada 3), reinicia o PortAudio p/ reler a lista de dispositivos
 MAX_FALHAS_MIC_SEGUIDAS = 20  # só desliga o mic de vez após várias falhas seguidas (nunca em silêncio após 1 erro)
+
+def atraso_backoff_mic(falhas: int) -> float:
+    """Backoff exponencial 0,6 → 1,2 → 2,4 … limitado a RETOMADA_MIC_MAX_S (headset trocado leva mais que 12 s)."""
+    n = max(1, int(falhas))
+    return min(RETOMADA_MIC_MAX_S, RETOMADA_MIC_APOS_ERRO_S * (2 ** (n - 1)))
+
+
+def _sinalizar_fim_stt(fila) -> None:
+    """Entrega o sentinela `None` ao worker de transcrição MESMO com a fila cheia.
+    Antes `put_nowait` falhava em silêncio quando a fila (maxsize=2) estava cheia e o worker
+    ficava bloqueado em `get()` para sempre (thread vazada). Aqui descartamos o mais antigo e repetimos."""
+    import queue as _q
+
+    for _ in range(8):
+        try:
+            fila.put_nowait(None)
+            return
+        except _q.Full:
+            try:
+                fila.get_nowait()
+            except _q.Empty:
+                pass
+
 
 _ALUCINACOES_STT_SUB = (
     "amara.org",
@@ -324,6 +349,7 @@ class VoiceEngine:
         self.nivel = (0, 0)
         self._sessao_vocal_liberada_ate = 0.0
         self._falhas_mic_seguidas = 0
+        self._suspensoes = 0  # >0 enquanto dentro de escuta_suspensa (garantido pelo finally, nunca vaza)
 
     def marcar_sessao_autenticada(self, ttl_s=14400.0):
         """Marca o titular como autenticado na sessão atual para não re-perguntar voz/rosto a cada frase."""
@@ -499,11 +525,17 @@ class VoiceEngine:
     @contextmanager
     def escuta_suspensa(self, atraso_retomada=0.45):
         """Context manager que garante silêncio total do ouvinte principal durante biometria/calibração."""
-        self.pausar_escuta_externa()
+        with self._pausa_lock:
+            self._suspensoes += 1
         try:
-            yield
+            self.pausar_escuta_externa()
+            try:
+                yield
+            finally:
+                self.retomar_escuta_externa(atraso_s=atraso_retomada)
         finally:
-            self.retomar_escuta_externa(atraso_s=atraso_retomada)
+            with self._pausa_lock:
+                self._suspensoes = max(0, self._suspensoes - 1)
 
     def repouso(self):
         if not self.ocupado() and not self.falando:
@@ -521,7 +553,9 @@ class VoiceEngine:
     def falar(self, texto, on_done=None, turno_id=None, depois=None):
         if on_done is None and depois is not None:
             on_done = depois
-        if self._pausa_externa.is_set() and self.mic_ativo:
+        # Silêncio total durante biometria/calibração (escuta_suspensa), com o mic ligado ou não.
+        # Uma pausa "solta" (pausar_escuta_externa sem retomar) com o mic desligado continua NÃO calando o Jarvis.
+        if self._pausa_externa.is_set() and (self.mic_ativo or self._suspensoes > 0):
             if on_done:
                 on_done()
             return
@@ -768,13 +802,41 @@ class VoiceEngine:
             log_erro("voice.stt_worker", "Erro no worker assíncrono de transcrição", exc)
             self.aviso("")
 
-    def _reconectar_mic_apos_erro(self, sessao, atraso=RETOMADA_MIC_APOS_ERRO_S):
-        """Reabre o stream de microfone sozinho após erro transitório, sem exigir clique do usuário."""
+    def _reiniciar_portaudio(self) -> bool:
+        """Reinicia o PortAudio para reler os dispositivos (headset trocado/reconectado). Só com áudio e mic ociosos."""
+        if not self.audio_lock.acquire(timeout=3.0):
+            return False
+        try:
+            if not self.mic_lock.acquire(timeout=1.0):
+                return False
+            try:
+                sd._terminate()
+                sd._initialize()
+                log_evento("voice.mic", "PortAudio reiniciado para redetectar dispositivos de áudio")
+                return True
+            except Exception as exc:
+                log_erro("voice.mic", "Falha ao reiniciar o PortAudio", exc)
+                return False
+            finally:
+                self.mic_lock.release()
+        finally:
+            self.audio_lock.release()
+
+    def _reconectar_mic_apos_erro(self, sessao, atraso=None):
+        """Reabre o stream de microfone sozinho após erro transitório, sem exigir clique do usuário.
+        O atraso cresce (backoff) com as falhas seguidas e, de tempos em tempos, o PortAudio é reiniciado."""
+        falhas = int(self._falhas_mic_seguidas)
+        espera = atraso_backoff_mic(falhas) if atraso is None else float(atraso)
 
         def _retomar():
-            time.sleep(max(0.1, float(atraso)))
-            if self.mic_ativo and self.sessao == sessao and not self._pausa_externa.is_set():
-                threading.Thread(target=self._loop, args=(sessao,), daemon=True).start()
+            time.sleep(max(0.1, espera))
+            if not (self.mic_ativo and self.sessao == sessao and not self._pausa_externa.is_set()):
+                return
+            if atraso is None and falhas >= REINICIAR_PORTAUDIO_A_CADA and falhas % REINICIAR_PORTAUDIO_A_CADA == 0:
+                self._reiniciar_portaudio()
+                if not (self.mic_ativo and self.sessao == sessao and not self._pausa_externa.is_set()):
+                    return
+            threading.Thread(target=self._loop, args=(sessao,), daemon=True).start()
 
         threading.Thread(target=_retomar, daemon=True, name="jarvis-mic-reconectar").start()
 
@@ -921,7 +983,4 @@ class VoiceEngine:
                     self.alternar_microfone(False)
                     self.aviso("Microfone indisponível após várias tentativas • " + type(exc).__name__)
         finally:
-            try:
-                fila_stt.put_nowait(None)
-            except Exception:
-                pass
+            _sinalizar_fim_stt(fila_stt)

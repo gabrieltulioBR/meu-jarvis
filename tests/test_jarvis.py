@@ -2281,11 +2281,6 @@ class Teste(unittest.TestCase):
                 self.assertEqual(direto("flutuar no topo", lambda n, a: chamado2.update(n=n) or "OK"), "OK")
                 self.assertEqual(chamado2["n"], "flutuar_no_topo")
 
-    # BUG REAL conhecido (Fase 3 do plano de repaginação): o fix do "áudio mudo" em
-    # VoiceEngine.falar() passou a tocar TTS durante escuta_suspensa quando o mic está desligado,
-    # quebrando o silêncio total da calibração. Quando corrigido, este teste vira "unexpected
-    # success" e o decorator deve sair.
-    @unittest.expectedFailure
     def test_biometria_adaptativa_3_zonas_e_silencio_total_na_calibracao(self):
         """Valida 3 zonas CAM++ (verde+adapta, amarela->confirmar, vermelha->bloqueio), correção de limiar 0.72 e silêncio total de TTS na calibração."""
         import numpy as np

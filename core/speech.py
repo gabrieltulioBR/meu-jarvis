@@ -550,6 +550,41 @@ class Conversor:
             return False
 
 
+class DisjuntorEdge:
+    """Circuit breaker curto do Edge TTS: após `limite` falhas seguidas, pula o Edge por `pausa_s`
+    (cai direto na voz local) em vez de travar até 6 s em cada frase. Depois testa de novo (meio-aberto)."""
+
+    def __init__(self, limite=3, pausa_s=45.0, relogio=time.monotonic):
+        self.limite = int(limite)
+        self.pausa_s = float(pausa_s)
+        self._relogio = relogio
+        self._lock = threading.Lock()
+        self._falhas = 0
+        self._aberto_ate = 0.0
+
+    def permitir(self) -> bool:
+        with self._lock:
+            return self._relogio() >= self._aberto_ate
+
+    def sucesso(self):
+        with self._lock:
+            self._falhas = 0
+            self._aberto_ate = 0.0
+
+    def falha(self):
+        with self._lock:
+            self._falhas += 1
+            if self._falhas >= self.limite:
+                self._aberto_ate = self._relogio() + self.pausa_s  # falha na tentativa meio-aberta reabre na hora
+
+    @property
+    def aberto(self) -> bool:
+        return not self.permitir()
+
+
+DISJUNTOR_EDGE = DisjuntorEdge()
+
+
 async def _edge(texto, arquivo, cancel, timeout=6, neutro=False):
     # edge-tts 7.4+ exige int para connect_timeout e receive_timeout!
     c_to = int(max(3, min(5, round(timeout))))
@@ -804,20 +839,29 @@ class Sintese:
                     motor_base = {"piper": "Piper local", "kokoro": "Kokoro PT-BR", "sapi": "SAPI5 local"}[origem_off]
             elif modo in ("rapida", "rvc"):
                 edge_ok = False
-                if online_agora:
+                if online_agora and not DISJUNTOR_EDGE.permitir():
+                    log_aviso("speech.edge", "Disjuntor do Edge TTS aberto: usando voz local por alguns segundos")
+                elif online_agora:
                     try:
                         asyncio.run(_edge(texto, base_mp3, cancel, timeout=6.0, neutro=(modo == "rvc")))
                         edge_ok = base_mp3.is_file() and base_mp3.stat().st_size > 1024
                         if edge_ok:
+                            DISJUNTOR_EDGE.sucesso()
                             reportar_sucesso_rede()
                             base = base_mp3
                             motor_base = "Edge Neural"
+                        elif not cancel.is_set():
+                            DISJUNTOR_EDGE.falha()
                     except TimeoutError as exc:
                         log_aviso("speech.edge", f"Timeout Edge TTS ({exc})")
                         edge_ok = False
+                        if not cancel.is_set():  # cancelar a fala não é falha do serviço
+                            DISJUNTOR_EDGE.falha()
                     except Exception as exc:
                         log_erro("speech.edge", "Falha Edge TTS", exc)
                         edge_ok = False
+                        if not cancel.is_set():
+                            DISJUNTOR_EDGE.falha()
                         msg_low = str(exc or "").lower()
                         if isinstance(exc, OSError) or any(k in msg_low for k in ("connect", "dns", "network", "gaierror", "unreachable")):
                             reportar_falha_rede()
