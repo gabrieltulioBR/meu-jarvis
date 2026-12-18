@@ -169,3 +169,8 @@ def test_regex_de_caminho_calculado_nao_tem_backtracking_catastrofico():
         ini = time.perf_counter()
         comando_toca_arquivo_protegido(ruim)
         assert time.perf_counter() - ini < 1.0
+
+
+@pytest.mark.parametrize("cmd", ["gc -Raw -- ($p) -replace a,b", "gc -- $p -f", "Get-Content -Raw -Path:($p) -replace 'a','b'", "cat -Encoding utf8 -- ('x' -join 'y')"])
+def test_leitura_com_caminho_calculado_em_qualquer_sintaxe_de_parametro(cmd):
+    assert comando_toca_arquivo_protegido(cmd)
