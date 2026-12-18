@@ -116,6 +116,15 @@ let wakeMenuAberto = false;
     renderPassosHUD();
   };
 
+  // Eventos reais do backend (Cerebro): memoria | provedor | ferramenta
+  window.eventoCerebro = function(tipo, dados) {
+    const rn = window.__redeNeural;
+    if (!rn) return;
+    if (tipo === "memoria") rn.ativarMemoria(dados);
+    else if (tipo === "ferramenta") rn.ativarAcao(dados);
+    else if (tipo === "provedor") rn.ativarProvedor(dados);
+  };
+
   window.estado = function(nome, detalhe) {
     estadoAtual = nome || "idle";
     if (estadoErroTimer) { clearTimeout(estadoErroTimer); estadoErroTimer = null; }
@@ -140,6 +149,7 @@ let wakeMenuAberto = false;
     );
     body.classList.add(`estado-${estadoAtual}`);
     if (window.__jarvisOrbController) window.__jarvisOrbController.setEstado(estadoAtual);
+    if (window.__redeNeural) window.__redeNeural.setEstado(estadoAtual);
     atualizarTextoStatus();
     renderPassosHUD();
   };
@@ -175,6 +185,7 @@ let wakeMenuAberto = false;
 
   window.nivelAudio = function(nivel) {
     if (window.__jarvisOrbController) window.__jarvisOrbController.setNivel(nivel);
+    if (window.__redeNeural) window.__redeNeural.setNivel(nivel);
   };
 
   window.stats = function(cpu, ram) {

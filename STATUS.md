@@ -2,6 +2,12 @@
 
 Data: 2026-12-17 | Fase: IMPLEMENTAÇÃO | Branch: master | Usuário: gabrieltulioBR
 
+## Sessão 2026-12-17 (cérebro em grafo + rede neural Canvas 2D)
+- `core/memoria_grafo.py` (novo, stdlib): tabelas `grafo_nos`/`grafo_arestas` (+índices) no `jarvis_memory.db`; `registrar_relacao` (upsert de nós NOCASE, `peso += 1` por reforço), `extrair_e_salvar_texto` (regex PT-BR sem LLM; ignora segredos e textos >600 chars), `consultar_contexto_grafo` (BFS até 2 saltos, ordem por peso, incrementa `acessos`, retorna `(resumo<=400, nós)`; vazio -> `("", [])`).
+- `main.py`: `Cerebro.responder` injeta o resumo no prompt (fallback silencioso) e emite eventos via `Cerebro.on_evento` -> `JarvisAPI` -> `window.eventoCerebro(tipo, dados)` (`memoria`, `provedor`, `ferramenta`). `enviar_comando` chama `extrair_e_salvar_texto` junto de `extrair_fatos_automaticos`.
+- UI: `ui/rede_neural.js` (novo) — 38 nós, ~3 vizinhos cada, pulsos nas arestas; ocioso suave / ouvindo expansão+nível / pensando sinapses em cadeia / falando ondas ritmadas; memória acende cluster + dica "N conexões ativadas"; ferramenta = pulso laranja distinto. ~32 FPS, `rAF` pausa com `document.hidden` e não desenha se o canvas está oculto. `index.html` (canvas `#redeNeural` + script), `app.js` (hooks estado/nível/`eventoCerebro`), `style.css`. Substitui visualmente só o orbe principal; barra/mini mantêm o blob.
+- Testes: `tests/test_memoria_grafo.py` (8). `pytest`: 100 passed / 6 failed (mesmos 6 do sandbox, 0 regressão). Não validado visualmente no pywebview real (só `node --check`).
+
 ## Sessão 2026-12-17 (fix "meu WhatsApp" + vazamento FALHOU + servidor MCP p/ Kilo Desktop)
 - `core/tools/desktop.py`: novo `normalizar_alvo_app()` (remove `o/a/os/as/meu/minha/app/aplicativo/programa` do início, encadeado); usado em `abrir_app` (tipo "app") e `fechar_app`. "meu WhatsApp" -> "WhatsApp".
 - `core/tools/__init__.py`: novo `limpar_texto_interno()` troca "FALHOU (ok=false) — a ação ... não afirme sucesso. Detalhe: X" por "Não consegui concluir: X"; aplicado em `main.py:enviar_comando` antes de ir ao chat/histórico/voz. A string interna continua indo ao modelo (honestidade), só não vaza pra UI.

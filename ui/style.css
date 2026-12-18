@@ -1168,3 +1168,9 @@ body.chamada-ativa .call-pill-btn {
   background: rgba(239, 68, 68, 0.22);
   color: #fca5a5;
 }
+
+/* Rede neural 2D (substitui visualmente o blob no orbe principal; mini/barra mantêm o orbe) */
+#redeNeural { width: 138px; height: 138px; position: relative; z-index: 1; display: none; }
+body.rede-neural-ativa #redeNeural { display: block; }
+body.rede-neural-ativa #mainOrb { display: none; }
+.rede-neural-dica { font-size: 10px; opacity: .55; letter-spacing: .02em; }

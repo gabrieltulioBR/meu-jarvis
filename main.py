@@ -273,6 +273,7 @@ class Cerebro:
         self._prefs_cache = None
         self._prefs_mtime = -1.0
         self.cache_sessao = SessionCache()
+        self.on_evento = None  # callable(tipo, dados) -> UI (cérebro neural); opcional
         self.historico = []
 
     def _ler_preferencias_provedores(self):
@@ -728,6 +729,14 @@ class Cerebro:
             return False
         return bool(_PADRAO_INTENCAO_INTERNET.search(norm))
 
+    def _emitir_evento(self, tipo, dados=None):
+        cb = self.on_evento
+        if cb:
+            try:
+                cb(tipo, dados or {})
+            except Exception:
+                pass
+
     def responder(
         self,
         texto,
@@ -776,6 +785,18 @@ class Cerebro:
             hud_flutuante=bool(hud_flutuante),
         )
         sys_prompt = prompt(consulta=texto)
+        try:
+            from core.memoria_grafo import consultar_contexto_grafo
+
+            _resumo_grafo, _nos_grafo = consultar_contexto_grafo(texto, max_saltos=2, limite=8)
+            if _resumo_grafo:
+                sys_prompt += f"\n[MEMÓRIA EM GRAFO (associações reforçadas pelo uso)]\n{_resumo_grafo}\n"
+            if _nos_grafo:
+                self._emitir_evento(
+                    "memoria", {"nos": [n["nome"] for n in _nos_grafo], "conexoes": len(_nos_grafo)}
+                )
+        except Exception:
+            pass
         if plano_cog.get("diretriz"):
             sys_prompt += "\n" + plano_cog["diretriz"]
         exp_bloco = buscar_experiencias_relevantes(texto, limite=2)
@@ -995,6 +1016,7 @@ class Cerebro:
                         return "", "Cancelado"
                     modelo_passo = modelo
                     mensagens_envio = conversa
+                    self._emitir_evento("provedor", {"nome": nome, "passo": passo})
                     if usar_visao:
                         modelo_v = self._modelo_visao(nome)
                         if modelo_v:
@@ -1195,6 +1217,7 @@ class Cerebro:
                         _prog(_ROTULOS_ACAO.get(f, f"⚙️ Executando {f.replace('_', ' ')}…"))
                         bruto = executar(f, valores)
                         tools_executadas_total += 1
+                        self._emitir_evento("ferramenta", {"nome": f})
                         texto_res, img_b64 = self._extrair_resultado_ferramenta(bruto)
                         if texto_res and texto_res not in resultados:
                             resultados.append(texto_res)
@@ -1340,6 +1363,7 @@ class JarvisAPI:
         self._comando_em_curso = ""
         self._stop = threading.Event()
         self._ia = Cerebro(provedor_preferido="NVIDIA")
+        self._ia.on_evento = lambda tipo, dados: self._js("eventoCerebro", tipo, dados)
         self._sair = False
         self._movimento = "vivo"
         self._modo_autonomo = True
@@ -2717,6 +2741,12 @@ class JarvisAPI:
             if origem != "Sem conexão":
                 try:
                     extrair_fatos_automaticos(texto)
+                    try:
+                        from core.memoria_grafo import extrair_e_salvar_texto
+
+                        extrair_e_salvar_texto(texto)
+                    except Exception:
+                        pass
                     registrar_evento("user", texto)
                     registrar_evento("jarvis", resposta[:600])
                     if len(self._ia.historico) >= 6 and (len(self._ia.historico) % 6 == 0):
