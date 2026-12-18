@@ -61,10 +61,16 @@ em `C:\` nem no Desktop do usuário.
 .venv\Scripts\python.exe -m pytest tests/ -q
 ```
 
-Baseline conhecido: **72 passed / 6 failed** — as 6 falhas são preexistentes
-do sandbox (câmera/áudio reais ausentes: `ai_worker`, `barge_in_offline`,
-`biometria_adaptativa`, `frentes_memoria` multiframe, `silero_vad`,
-`visao_direta` facial). Qualquer falha *nova* é regressão real.
+Baseline conhecido: **101 passed / 4 skipped / 1 xfailed / 0 failed**.
+- `tests/conftest.py` isola TODO teste (banco, preferências, biometria, mente,
+  notas vão para pasta temporária). Nunca escreva teste que toque
+  `jarvis_memory.db`/`preferencias.json` reais; novos caminhos de dados
+  persistentes precisam ser adicionados ao conftest.
+- 4 skipped = testes E2E do worker `.piper` (Python 3.12), pulados quando o
+  ambiente não está instalado.
+- 1 xfailed = `biometria_adaptativa`: bug real conhecido (TTS toca durante a
+  calibração com mic desligado), agendado para a Fase 3.
+Qualquer falha *nova* é regressão real.
 
 Para validar um provedor de IA ao vivo sem rodar o app inteiro:
 `.venv\Scripts\python.exe tools\diagnosticar_cerebro.py`.

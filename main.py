@@ -23,6 +23,8 @@ import webview
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
+# Caminho único das preferências: os testes redirecionam para um arquivo temporário (tests/conftest.py).
+PREFS_PATH = ROOT / "preferencias.json"
 load_dotenv(ROOT / ".env")
 
 from core.brain_pool import (
@@ -269,7 +271,7 @@ class Cerebro:
         self._key_idx = {}
         self._latencia_ms = {}
         self.provedor_preferido = str(provedor_preferido or "").strip() or None
-        self._prefs_path = Path(prefs_path) if prefs_path else (ROOT / "preferencias.json")
+        self._prefs_path = Path(prefs_path) if prefs_path else PREFS_PATH
         self._prefs_cache = None
         self._prefs_mtime = -1.0
         self.cache_sessao = SessionCache()
@@ -1398,7 +1400,7 @@ class JarvisAPI:
         self._wake_thread = None
         self._wake_armado = threading.Event()
         self._wake_pausar = threading.Event()
-        self._prefs = ROOT / "preferencias.json"
+        self._prefs = PREFS_PATH
         modos = self._modos()
         padrao = "rapida"
         self._voice.modo = padrao
@@ -3212,7 +3214,7 @@ def iniciar(lock=None):
     definir_app_id_windows()
     ico_path = gerar_icone_jarvis()
     try:
-        pref = json.loads((ROOT / "preferencias.json").read_text("utf-8"))
+        pref = json.loads(PREFS_PATH.read_text("utf-8"))
         if pref.get("modo_admin") and not eh_admin():
             lock.liberar()  # a instância elevada precisa adquirir o lock
             if elevar_para_admin(__file__):

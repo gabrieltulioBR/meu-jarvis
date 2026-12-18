@@ -1,6 +1,20 @@
 # STATUS — J.A.R.V.I.S. agente funcional (Blocos 1-5)
 
-Data: 2026-12-17 | Fase: IMPLEMENTAÇÃO | Branch: master | Usuário: gabrieltulioBR
+Data: 2026-12-18 | Fase: REPAGINAÇÃO (Fases 0-1 aprovadas) | Branch: master | Usuário: gabrieltulioBR
+
+## Repaginação 2026-12-18 (auditoria aprovada) — Fase 0 + Fase 1, parar antes da Fase 2
+Decisões do usuário: aprovação só para ações sensíveis (enviar WhatsApp, apagar arquivos,
+comandos destrutivos); abrir/fechar app, print e consultas automáticos. Binários: só
+`git rm --cached` (Fase 2), sem reescrever histórico. Push na master ao fim da Fase 1.
+- [x] Fase 0: `tests/conftest.py` isola banco/prefs/biometria/mente/notas; `main.PREFS_PATH` único;
+  4 testes `.piper` com skipUnless; `barge_in` com Ollama simulado; `biometria_adaptativa` xfail
+  (bug real, Fase 3). Baseline: 101 passed / 4 skipped / 1 xfailed. Banco real conferido intacto.
+- [ ] 1.1 WhatsApp: cabeçalho só no painel direito, abortar se foco de busca não confirmado, restaurar clipboard.
+- [ ] 1.2 fechar_app: EnumWindows + WM_CLOSE + PID real (UWP/Store), aliases Win11.
+- [ ] 1.3 abrir_app/focar_janela confirmando janela; ok estruturado.
+- [ ] 1.4 Anti-mentira: só tools de ação contam; confirmação pendente herda tools; teto de provedores.
+- [ ] 1.5 MCP pelo dispatcher + aprovação só para sensíveis.
+Próximo passo exato: 1.1 (testes de reprodução primeiro em tests/test_whatsapp_seguranca.py).
 
 ## Sessão 2026-12-17 (cérebro em grafo + rede neural Canvas 2D)
 - `core/memoria_grafo.py` (novo, stdlib): tabelas `grafo_nos`/`grafo_arestas` (+índices) no `jarvis_memory.db`; `registrar_relacao` (upsert de nós NOCASE, `peso += 1` por reforço), `extrair_e_salvar_texto` (regex PT-BR sem LLM; ignora segredos e textos >600 chars), `consultar_contexto_grafo` (BFS até 2 saltos, ordem por peso, incrementa `acessos`, retorna `(resumo<=400, nós)`; vazio -> `("", [])`).
