@@ -46,7 +46,11 @@ _RE_AFIRMA_SUCESSO = re.compile(
     r"\b(feito|pronto|prontinho|done|conclu[ií]d[oa]s?|enviad[oa]s?|mandad[oa]s?|fechad[oa]s?|"
     r"abert[oa]s?|apagad[oa]s?|deletad[oa]s?|encerrad[oa]s?|executad[oa]s?|clicad[oa]s?|"
     r"enviei|mandei|fechei|abri|apaguei|deletei|encerrei|cliquei|digitei|executei|"
-    r"fechando|abrindo|enviando|mandando|apagando|encerrando)\b",
+    r"fechando|abrindo|enviando|mandando|apagando|encerrando|"
+    r"cri(?:ad|ei)[oa]?s?|remov(?:id|i)[oa]?s?|exclu[ií]d[oa]s?|exclu[ií]|digitad[oa]s?|"
+    r"pausad[oa]s?|pausei|entregu(?:e|ei)s?|salv(?:o|a|e)s?|salvei|editad[oa]s?|edit(?:ei)|"
+    r"alterad[oa]s?|alterei|ajustad[oa]s?|ajustei|movid[oa]s?|movi|copiad[oa]s?|copiei|"
+    r"iniciad[oa]s?|iniciei|ativad[oa]s?|ativei|desativad[oa]s?|desativei)\b",
     re.I,
 )
 # Quantos provedores a trava anti-mentira tenta antes de responder honesto (não gasta a fila toda).
@@ -58,10 +62,20 @@ _RE_CONFIRMACAO_CURTA = re.compile(
     r"confirmado|confirma|ok|isso|isso mesmo|claro|positivo|fechou|beleza|vai)$"
 )
 _RE_PEDIU_CONFIRMACAO = re.compile(
-    r"confirm|\(sim/n[aã]o\)|\bposso (?:enviar|mandar|apagar|fechar|executar|prosseguir|continuar)"
+    # "confirma/confirmar/confirme" (pergunta). NÃO casa "confirmada/confirmado": é o texto de
+    # sucesso do próprio Jarvis ("conversa confirmada") e reabriria a ação com um simples "ok".
+    r"\bconfirm(?:a|ar|e)\b|\(sim/n[aã]o\)|\bposso (?:enviar|mandar|apagar|fechar|executar|prosseguir|continuar)"
     r"|\bdeseja que eu\b|\bquer que eu (?:envie|mande|apague|feche|execute|prossiga)|\bdevo (?:enviar|mandar|apagar)",
     re.I,
 )
+
+
+def resposta_sem_tool_e_honesta(texto) -> bool:
+    """Texto sem ferramenta após a tentativa forçada só passa se for PERGUNTA/esclarecimento:
+    precisa conter "?" e não afirmar que a ação foi feita. Qualquer outra coisa é descartada
+    (lista de palavras de sucesso nunca cobre tudo: "removido", "digitado", "criado"...)."""
+    t = str(texto or "")
+    return "?" in t and not _RE_AFIRMA_SUCESSO.search(t)
 
 
 def eh_pedido_acao_pc(texto) -> bool:

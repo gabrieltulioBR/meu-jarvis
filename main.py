@@ -115,6 +115,7 @@ from core.cerebro.intencao import (  # noqa: F401  (nomes antigos de main contin
     _RE_VERBO_ENVIO,
     RESPOSTA_SEM_TOOL,
     eh_pedido_acao_pc,
+    resposta_sem_tool_e_honesta,
 )
 # sanitizar_segredos vive em core/segredos.py (cópia única); reexportada aqui por compatibilidade.
 from core.segredos import sanitizar_segredos  # noqa: E402,F401
@@ -965,8 +966,8 @@ class Cerebro:
                             if not forcar_tool_obrigatorio and passo < self.MAX_PASSOS_AGENTE:
                                 forcar_tool_obrigatorio = True
                                 continue
-                            if not _RE_AFIRMA_SUCESSO.search(conteudo_bruto):
-                                # Mesmo forçado, respondeu sem afirmar que fez: é pergunta/esclarecimento.
+                            if resposta_sem_tool_e_honesta(conteudo_bruto):
+                                # Mesmo forçado, só passa pergunta/esclarecimento (tem "?" e não afirma sucesso).
                                 resposta = self._deduplicar_texto(restaurar_do_escudo(conteudo_bruto, mapa_pii))
                                 if resposta:
                                     return resposta, nome
