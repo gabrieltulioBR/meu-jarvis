@@ -47,6 +47,22 @@ SENSIVEIS = [
     ("executar_git_gh", {"comando": "git log --textconv"}),
     ("executar_git_gh", {"comando": "git show HEAD:.env"}),
     ("executar_git_gh", {"comando": "git status\ngit push"}),
+    # 3ª revisão de segurança
+    ("executar_git_gh", {"comando": 'git diff "--output=C:\\temp\\x.txt"'}),
+    ("executar_git_gh", {"comando": "gh auth status --show-token"}),
+    ("executar_git_gh", {"comando": "gh auth status -t"}),
+    ("executar_git_gh", {"comando": "git log //atacante/share"}),
+    ("executar_powershell", {"comando": "Get-Content .\\.en?"}),
+    ("executar_powershell", {"comando": "Get-ChildItem preferen*"}),
+    ("executar_powershell", {"comando": "Get-Content PREFER~1.JSO"}),
+    ("executar_powershell", {"comando": "Get-ChildItem J:\\IA\\meu-jarvis | Get-Content"}),
+    ("executar_powershell", {"comando": "Select-String -Path C:\\x.txt -Pattern senha"}),
+    ("executar_powershell", {"comando": "Get-ChildItem Env:"}),
+    ("executar_powershell", {"comando": "Get-Item HKLM:\\SOFTWARE\\Microsoft"}),
+    ("executar_powershell", {"comando": "Get-Variable"}),
+    ("executar_powershell", {"comando": "Get-ChildItem \\\\atacante\\share"}),
+    ("executar_powershell", {"comando": "Get-Process -ComputerName servidor"}),
+    ("executar_powershell", {"comando": "tasklist /s servidor /u adm /p x"}),
 ]
 AUTOMATICAS = [
     ("abrir_app", {"alvo": "calculadora"}),
@@ -62,6 +78,10 @@ AUTOMATICAS = [
     ("executar_git_gh", {"comando": "git diff"}),
     ("executar_git_gh", {"comando": "git branch -a"}),
     ("executar_git_gh", {"comando": "gh pr list"}),
+    ("executar_git_gh", {"comando": "gh auth status"}),
+    ("executar_git_gh", {"comando": "git show HEAD^"}),
+    ("executar_powershell", {"comando": "Get-Service | Where-Object Status -eq Running"}),
+    ("executar_powershell", {"comando": "ipconfig /all"}),
 ]
 
 
