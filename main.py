@@ -1441,7 +1441,6 @@ class JarvisAPI:
         self._modo_ditado = False
         self._chamada_ativa = False
         self._skydive = None
-        self._telegram_bridge = None
         self._gdrive_sync = False
         self._reconciliando = False
         self._mcp_servers = []
@@ -2962,9 +2961,6 @@ class JarvisAPI:
         if self._remote_bridge:
             self._remote_bridge.parar()
             self._remote_bridge = None
-        if self._telegram_bridge:
-            self._telegram_bridge.parar()
-            self._telegram_bridge = None
         if self._skydive:
             self._skydive.parar()
             self._skydive = None
@@ -2993,7 +2989,7 @@ class JarvisAPI:
             self._window.destroy()
 
     def _iniciar_bridge_remoto_se_ativo(self):
-        # Controle remoto = painel web na LAN/Tailscale (core/remote_bridge.py). Telegram NÃO é iniciado.
+        # Controle remoto = painel web na LAN/Tailscale (core/remote_bridge.py).
         if self._acesso_remoto and self._remote_bridge is None:
             from core.remote_bridge import RemoteBridgeServer, garantir_ou_rotacionar_token_remoto
 

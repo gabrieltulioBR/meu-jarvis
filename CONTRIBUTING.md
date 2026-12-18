@@ -7,7 +7,7 @@ Este documento existe para que **qualquer desenvolvedor ou agente de IA** possa 
 ## 1. Como compartilhar o projeto com segurança (Git / Handoff)
 
 Antes de enviar o repositório ou dar `git push`, o `.gitignore` já protege automaticamente todos os dados sensíveis e pessoais:
-- `.env` (todas as chaves de API, `JARVIS_REMOTE_TOKEN`, `TELEGRAM_BOT_TOKEN`)
+- `.env` (todas as chaves de API, `JARVIS_REMOTE_TOKEN`)
 - `credentials_gdrive.json` e `token_gdrive.json` (OAuth do Google Drive)
 - `jarvis_memory.db*`, `notas_jarvis.md` e `mente_jarvis/` (memória pessoal, finanças, agenda e relacionamentos)
 - `vozes/owner_*`, `vozes/biometric_vault.json`, `vozes/*.onnx`, `vozes/*.pt` (biometria facial/vocal e modelos pesados)
@@ -47,7 +47,7 @@ Antes de enviar o repositório ou dar `git push`, o `.gitignore` já protege aut
 
 ## 4. Regras de Ouro (Orçamento de 8 GB RAM & Segurança)
 
-- **0 MB em repouso:** módulos opcionais (`remote_bridge`, `telegram_bridge`, `mcp_client`, `face_hud`, `voice_auth`, `cloud_memory`) usam imports lazy.
+- **0 MB em repouso:** módulos opcionais (`remote_bridge`, `mcp_client`, `face_hud`, `voice_auth`, `cloud_memory`) usam imports lazy.
 - **Sem Chromium duplicado:** automação web usa Mozilla Firefox (`controlar_navegador` e `agent-browser --engine firefox`).
 - **Segurança:** nunca use `subprocess.Popen(..., shell=True)` com strings interpoladas; todo prompt enviado à nuvem passa pelo escudo `core/privacy_guard.py` (PasteGuard) e toda ferramenta passa por `core/hooks.py` (Safety Net).
 

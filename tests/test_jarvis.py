@@ -2756,12 +2756,11 @@ class Teste(unittest.TestCase):
             msg_tp = tp.abrir_teleprompter("Olá senhor, teste de roteiro.", velocidade=1.2)
         self.assertIn("Teleprompter flutuante aberto", msg_tp)
 
-    def test_suites_completas_pasteguard_safetynet_wifi_life_creator_telegram_e_ditado(self):
+    def test_suites_completas_pasteguard_safetynet_wifi_life_creator_e_ditado(self):
         import core.memory as mem
         from core.privacy_guard import mascarar_para_nuvem, restaurar_do_escudo
         from core.hooks import pre_tool_use
         from core.tools.network_remote import acordar_pc_wol, escanear_rede_wifi
-        from core.telegram_bridge import TelegramBridge
         from core.life_suite import (
             consultar_sql_local,
             gerenciar_agenda,
@@ -2794,31 +2793,12 @@ class Teste(unittest.TestCase):
         self.assertFalse(pre_tool_use("executar_git_gh", {"comando": "git push --force origin main"})["permitir"])
         self.assertFalse(pre_tool_use("gerenciar_sistema_arquivos", {"operacao": "apagar", "local": "C:\\Windows\\System32"})["permitir"])
 
-        # 3) Rede Wi-Fi + Wake-on-LAN + Telegram Bridge
+        # 3) Rede Wi-Fi + Wake-on-LAN
         with patch("core.tools.network_remote.subprocess.run", return_value=NS(stdout="  192.168.1.1   aa-bb-cc-dd-ee-ff   dinamico\n", returncode=0)):
             rw = escanear_rede_wifi(resolver_nomes=False)
         self.assertTrue(rw["ok"])
         self.assertEqual(rw["dispositivos"][0]["ip"], "192.168.1.1")
         self.assertIn("MAC inválido", acordar_pc_wol("123"))
-
-        enviadas = []
-        tg = TelegramBridge(lambda cmd: f"OK:{cmd}", token="tok_fake", allowed_ids={"999"})
-        tg.enviar_texto = lambda cid, t: enviadas.append((cid, t))
-        self.assertFalse(tg.processar_update({"message": {"chat": {"id": 111}, "text": "/status"}})["ok"])
-        self.assertTrue(tg.processar_update({"message": {"chat": {"id": 999}, "text": "/wifi"}})["ok"])
-        self.assertIn("OK:escanear rede wifi", enviadas[0][1])
-
-        # TELEGRAM_ALLOWED_USER_ID autoriza por usuário; /print envia foto real via sendPhoto
-        with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USER_ID": "777", "TELEGRAM_ALLOWED_CHAT_IDS": "", "TELEGRAM_BOT_TOKEN": "tok"}):
-            from core.telegram_bridge import telegram_configurado
-            self.assertTrue(telegram_configurado())
-            fotos = []
-            tg_u = TelegramBridge(lambda cmd: "ok", token="tok", capturar_print_cb=lambda: b"PNGDATA")
-            tg_u.enviar_foto = lambda cid, img, leg="": fotos.append((cid, img)) or True
-            tg_u.enviar_texto = lambda cid, t: None
-            self.assertFalse(tg_u.processar_update({"message": {"chat": {"id": 5}, "from": {"id": 1}, "text": "/print"}})["ok"])
-            self.assertTrue(tg_u.processar_update({"message": {"chat": {"id": 5}, "from": {"id": 777}, "text": "/print"}})["ok"])
-            self.assertEqual(fotos, [("5", b"PNGDATA")])
 
         with tempfile.TemporaryDirectory() as tmp:
             db_tmp = os.path.join(tmp, "full_suite.db")

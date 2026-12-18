@@ -5,7 +5,7 @@ Abra **Iniciar-Jarvis.cmd** (ou `iniciar_jarvis.vbs`) na pasta do projeto. Só e
 - **Parar tudo:** `Parar-Jarvis.cmd` (encerra só os processos do Jarvis deste projeto).
 - **Inicialização do Windows:** `Inicializacao-Windows.cmd on` / `off` / sem argumento mostra o estado.
 - **Dupla palma:** vem desligada. Clique no botão de mãos na barra → *Armar dupla palma*. Nada escuta nem apita sem esse clique.
-- **Controle pelo celular (sem Telegram):** clique no botão 📱 da barra. Ele liga o painel e abre o QR Code no navegador do PC. Aponte a câmera do celular (mesmo Wi-Fi); o token já vai no QR. Na primeira vez rode `Liberar-Firewall-Remoto.cmd` (libera a porta TCP 8765 só em redes Privadas). Fora de casa, use o endereço Tailscale que aparece na página do QR.
+- **Controle pelo celular:** clique no botão 📱 da barra. Ele liga o painel e abre o QR Code no navegador do PC. Aponte a câmera do celular (mesmo Wi-Fi); o token já vai no QR. Na primeira vez rode `Liberar-Firewall-Remoto.cmd` (libera a porta TCP 8765 só em redes Privadas). Fora de casa, use o endereço Tailscale que aparece na página do QR.
 
 ## Primeira conversa
 

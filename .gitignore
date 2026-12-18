@@ -30,3 +30,9 @@ vozes/cache_studio/
 vozes/parakeet-tdt-0.6b-v3-int8/
 logs/
 preferencias.json
+
+graphify-out/
+temp/
+model-pt/
+vozes/clipes_studio/
+tiny-voca-ptbr-kokoro/

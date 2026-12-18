@@ -39,7 +39,24 @@ comandos destrutivos); abrir/fechar app, print e consultas automáticos. Binári
   WhatsApp MCP exige confirmar="SIM" (smoke stdio real ok). hooks: WhatsApp exige mensagem E
   (contato OU elemento_id). tests/test_aprovacao_mcp.py. pytest 162/4/1x.
 
-FASE 1 CONCLUÍDA. Próximo passo: push na master e PARAR — aguardar o usuário antes da Fase 2.
+- [x] 1.5b (revisão de segurança) aprovacao: PowerShell/git agora por ALLOWLIST de leitura
+  (antes denylist deixava Set-Content, Stop-Process, iex, git commit, gh pr create passarem).
+  Commit b11cd42, pytest 182/4/1x.
+
+- [x] 1.5c (2ª revisão) allowlist sem fugas: charset literal (sem \n $ ( [ :: =), opções git
+  perigosas (--output, -o, --ext-diff, --textconv, -c...) e arquivos de segredo pedem confirmação.
+  Commit 8c27316, pytest 195/4/1x.
+
+- [x] 1.5d (3ª revisão) lista de consultas automáticas encolhida: cmdlets explícitos (sem Get-*
+  genérico nem leitura de conteúdo), sem aspas/curingas/~, ":" só unidade, sem UNC/remoto,
+  gh auth status sem args. pytest 214/4/1x.
+  PENDENTE sugerido: bloquear .env/jarvis_memory.db/preferencias.json também DENTRO dos
+  executores (ler_arquivo/PowerShell), por caminho resolvido — defesa em profundidade.
+
+- [x] 1.5e (4ª revisão) parâmetros PS por allowlist exata (sem abreviação), nativos com args
+  fixos, nada começando com barra, git só caminho relativo e sem --no-index. pytest 229/4/1x.
+
+FASE 1 CONCLUÍDA e publicada (master = último commit 1.5e). AGUARDANDO o usuário para iniciar a Fase 2.
 
 ## Sessão 2026-12-17 (cérebro em grafo + rede neural Canvas 2D)
 - `core/memoria_grafo.py` (novo, stdlib): tabelas `grafo_nos`/`grafo_arestas` (+índices) no `jarvis_memory.db`; `registrar_relacao` (upsert de nós NOCASE, `peso += 1` por reforço), `extrair_e_salvar_texto` (regex PT-BR sem LLM; ignora segredos e textos >600 chars), `consultar_contexto_grafo` (BFS até 2 saltos, ordem por peso, incrementa `acessos`, retorna `(resumo<=400, nós)`; vazio -> `("", [])`).
@@ -146,3 +163,15 @@ Plano (marcar ao concluir):
 
 ## Fase
 IMPLEMENTAÇÃO completa — os 4 ajustes do pedido 7b61 estão aplicados e validados. Sem próximo passo pendente.
+
+## Fase 2 (em andamento)
+- [x] 2.1 `core/segredos.py` (sanitizar_segredos único + `caminho_protegido`/`comando_toca_arquivo_protegido`);
+  ler_arquivo/gerenciar_sistema_arquivos/executar_powershell bloqueiam arquivos secretos. pytest 281/4/1x.
+- [x] 2.2 Telegram removido (bridge, `_telegram_bridge`, trecho do teste, .env.example, docs). Gitlink quebrado
+  `tiny-voca-ptbr-kokoro` e binários (`vozes/*.wav|*.pt`, `model-pt/`) saíram do índice (`git rm --cached`,
+  arquivos locais intactos); `.gitignore`: temp/, graphify-out/, model-pt/, vozes/clipes_studio/. `teste-janela.py`
+  MANTIDO na raiz (citado em README/CONTRIBUTING/GEMINI/LEIA-ME e importa `main`). Em clone novo, `model-pt/` e
+  `vozes/` precisam ser restaurados à mão. pytest 281/4/1x.
+- [ ] 2.3 CPU/RAM UI (orb.js, rede_neural.js, _js)
+- [ ] 2.4 DB_PATH único + core/cerebro/
+- [ ] 2.5 validação, CLAUDE.md, push
