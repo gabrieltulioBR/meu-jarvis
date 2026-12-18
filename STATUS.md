@@ -14,11 +14,15 @@ comandos destrutivos); abrir/fechar app, print e consultas automáticos. Binári
   ("Ana" != "Mariana"); sem retângulo não confirma; busca exige foco positivo (`obter_controle_focado`)
   antes de Ctrl+A/colar; clipboard do usuário restaurado. `tests/test_whatsapp_seguranca.py` (7).
   pytest: 108 passed / 4 skipped / 1 xfailed.
-- [ ] 1.2 fechar_app: EnumWindows + WM_CLOSE + PID real (UWP/Store), aliases Win11.
+- [x] 1.2 fechar_app reescrito: `core/tools/janelas_win.py` (EnumWindows, WM_CLOSE, PID real do UWP);
+  WM_CLOSE primeiro; janela que fica aberta (pedindo salvar) NÃO é morta sem `forcar`; processos de
+  bandeja encerrados; nunca ApplicationFrameHost/essenciais; título só para quadros UWP. Retorna
+  {ok, resumo}. `tests/test_apps_windows.py` (9). Validado real: Calculadora (janela do
+  ApplicationFrameHost + CalculatorApp.exe) fechada, ApplicationFrameHost preservado. pytest 117/4/1x.
 - [ ] 1.3 abrir_app/focar_janela confirmando janela; ok estruturado.
 - [ ] 1.4 Anti-mentira: só tools de ação contam; confirmação pendente herda tools; teto de provedores.
 - [ ] 1.5 MCP pelo dispatcher + aprovação só para sensíveis.
-Próximo passo exato: 1.2 (testes em tests/test_apps_windows.py, depois fechar_app com EnumWindows/WM_CLOSE).
+Próximo passo exato: 1.3 (abrir_app confirma janela + cache Get-StartApps; focar_janela honesto; ok estruturado).
 
 ## Sessão 2026-12-17 (cérebro em grafo + rede neural Canvas 2D)
 - `core/memoria_grafo.py` (novo, stdlib): tabelas `grafo_nos`/`grafo_arestas` (+índices) no `jarvis_memory.db`; `registrar_relacao` (upsert de nós NOCASE, `peso += 1` por reforço), `extrair_e_salvar_texto` (regex PT-BR sem LLM; ignora segredos e textos >600 chars), `consultar_contexto_grafo` (BFS até 2 saltos, ordem por peso, incrementa `acessos`, retorna `(resumo<=400, nós)`; vazio -> `("", [])`).

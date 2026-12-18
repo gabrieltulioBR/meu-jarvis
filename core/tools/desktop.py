@@ -352,79 +352,184 @@ def abrir_app(alvo, tipo="app"):
     return f"Não encontrei '{alvo}' instalado no Windows."
 
 
-_MAPA_PROCESSOS_FECHAR = {
-    "notepad": ["notepad.exe"],
-    "bloco de notas": ["notepad.exe"],
-    "calc": ["calc.exe"],
-    "calculadora": ["calc.exe"],
-    "discord": ["discord.exe"],
-    "spotify": ["spotify.exe"],
-    "whatsapp": ["whatsapp.exe"],
-    "vscode": ["code.exe"],
-    "vs code": ["code.exe"],
-    "visual studio code": ["code.exe"],
-    "firefox": ["firefox.exe"],
-    "mozilla firefox": ["firefox.exe"],
-    "navegador": ["firefox.exe"],
-    "chrome": ["chrome.exe"],
-    "edge": ["msedge.exe"],
-    "osk": ["osk.exe"],
-    "teclado virtual": ["osk.exe"],
+# Apps comuns no Windows 11: executáveis reais (inclusive os da Store) + termos de título.
+# O título só é usado para quadros UWP (ApplicationFrameHost), onde o nome do processo dono
+# da janela não diz qual app é. Nunca para janelas comuns (evita fechar o Firefox numa aba
+# chamada "Visual Studio Code").
+_APPS_WIN11 = {
+    "calculadora": ({"calculatorapp.exe", "calc.exe"}, ("calculadora", "calculator")),
+    "calc": ({"calculatorapp.exe", "calc.exe"}, ("calculadora", "calculator")),
+    "bloco de notas": ({"notepad.exe"}, ("bloco de notas", "notepad")),
+    "notepad": ({"notepad.exe"}, ("bloco de notas", "notepad")),
+    "whatsapp": ({"whatsapp.exe", "whatsapp.root.exe"}, ("whatsapp",)),
+    "discord": ({"discord.exe"}, ("discord",)),
+    "spotify": ({"spotify.exe"}, ("spotify",)),
+    "vscode": ({"code.exe"}, ()),
+    "vs code": ({"code.exe"}, ()),
+    "visual studio code": ({"code.exe"}, ()),
+    "firefox": ({"firefox.exe"}, ()),
+    "mozilla firefox": ({"firefox.exe"}, ()),
+    "navegador": ({"firefox.exe"}, ()),
+    "chrome": ({"chrome.exe"}, ()),
+    "edge": ({"msedge.exe"}, ()),
+    "osk": ({"osk.exe"}, ()),
+    "teclado virtual": ({"osk.exe"}, ()),
+    "paint": ({"mspaint.exe"}, ("paint",)),
+    "fotos": ({"photos.exe", "microsoft.photos.exe"}, ("fotos", "photos")),
+    "configuracoes": ({"systemsettings.exe"}, ("configuracoes", "settings")),
+    "configurações": ({"systemsettings.exe"}, ("configuracoes", "settings")),
 }
 
-# Processos do próprio Windows: nunca encerrar via fechar_app (travaria a sessão/Explorer).
+# Processos do próprio Windows: nunca encerrar via fechar_app (travaria a sessão/Explorer
+# ou derrubaria todos os apps da Store, no caso do ApplicationFrameHost).
 _PROCESSOS_PROTEGIDOS = {
     "explorer.exe", "csrss.exe", "winlogon.exe", "wininit.exe", "services.exe",
     "lsass.exe", "svchost.exe", "dwm.exe", "system", "smss.exe", "python.exe", "pythonw.exe",
+    "applicationframehost.exe", "sihost.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+    "searchhost.exe", "textinputhost.exe", "ctfmon.exe", "conhost.exe", "fontdrvhost.exe",
 }
 
 
-def fechar_app(alvo, timeout=6.0):
-    """Encerra um app pelo nome e CONFIRMA no Windows (via psutil) que o processo sumiu antes de dizer que fechou."""
-    alvo = normalizar_alvo_app(alvo)
-    chave = alvo.lower()
-    nomes_proc = _MAPA_PROCESSOS_FECHAR.get(chave)
-    if not nomes_proc:
-        base = chave if chave.endswith(".exe") else f"{chave}.exe"
-        nomes_proc = [base]
+def _resolver_alvo_app(alvo):
+    """'calculadora' -> ({executáveis}, (termos de título)). Desconhecido -> {'<alvo>.exe'}, (alvo,)."""
+    chave = _norm(alvo)
+    if chave in _APPS_WIN11:
+        exes, titulos = _APPS_WIN11[chave]
+        return set(exes), tuple(titulos)
+    base = chave if chave.endswith(".exe") else f"{chave}.exe"
+    return {base}, (chave.removesuffix(".exe"),)
 
-    alvos_norm = {n.lower() for n in nomes_proc}
-    if alvos_norm & _PROCESSOS_PROTEGIDOS:
-        return f"Não fecho '{alvo}': é um processo essencial do Windows."
 
-    pids_antes = [
+def _titulo_bate(titulo, termos):
+    t = f" {' '.join(re.sub(r'[^a-z0-9]+', ' ', _norm(titulo)).split())} "
+    return any(termo and f" {' '.join(re.sub(r'[^a-z0-9]+', ' ', _norm(termo)).split())} " in t for termo in termos)
+
+
+def _pids_por_nome(nomes):
+    meu = os.getpid()
+    return [
         p.pid for p in psutil.process_iter(["name"])
-        if (p.info.get("name") or "").lower() in alvos_norm
+        if (p.info.get("name") or "").lower() in nomes and p.pid != meu
     ]
-    if not pids_antes:
-        return f"'{alvo}' não está em execução (nenhum processo {sorted(alvos_norm)} encontrado)."
 
-    for pid in pids_antes:
-        try:
-            psutil.Process(pid).terminate()
-        except Exception:
-            pass
 
-    def _restantes():
-        return [pid for pid in pids_antes if psutil.pid_exists(pid)]
+def _pid_vivo(pid):
+    return psutil.pid_exists(pid)
+
+
+def _encerrar_pid(pid):
+    try:
+        psutil.Process(pid).terminate()
+    except Exception:
+        pass
+
+
+def _forcar_encerramento_pid(pid):
+    try:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=5, shell=False)
+    except Exception:
+        pass
+
+
+def _janelas_do_app(exes, titulos):
+    """Janelas visíveis do app: pelo processo real; quadro UWP sem processo real cai no título."""
+    from core.tools import janelas_win
+
+    achadas = []
+    for j in janelas_win.listar_janelas():
+        proc = str(j.get("processo") or "").lower()
+        proc_real = str(j.get("processo_real") or "").lower()
+        eh_quadro_uwp = proc == janelas_win.PROCESSO_QUADRO_UWP
+        if proc_real in _PROCESSOS_PROTEGIDOS and not eh_quadro_uwp:
+            continue
+        if proc_real in exes or (not eh_quadro_uwp and proc in exes):
+            achadas.append(j)
+        elif eh_quadro_uwp and not proc_real and _titulo_bate(j.get("titulo", ""), titulos):
+            achadas.append(j)
+    return achadas
+
+
+def fechar_app(alvo, timeout=6.0, forcar=False):
+    """Fecha um app como o botão X (WM_CLOSE) e CONFIRMA no Windows antes de dizer que fechou.
+
+    1. Acha as janelas do app (inclusive apps da Store dentro do ApplicationFrameHost) e
+       os processos pelo nome real do executável (CalculatorApp.exe, WhatsApp.Root.exe...).
+    2. Manda WM_CLOSE para cada janela e espera.
+    3. Se uma janela continuar aberta (ex.: "Deseja salvar?"), NÃO mata o processo — devolve
+       ok=False explicando — a menos que forcar=True.
+    4. Processos que sobraram sem janela (bandeja/segundo plano) são encerrados.
+    Nunca encerra processos essenciais nem o ApplicationFrameHost. Retorna {ok, resumo}.
+    """
+    from core.tools import janelas_win
+
+    alvo = normalizar_alvo_app(alvo)
+    if not alvo:
+        return {"ok": False, "resumo": "Informe qual aplicativo fechar."}
+    exes, titulos = _resolver_alvo_app(alvo)
+    if exes & _PROCESSOS_PROTEGIDOS:
+        return {"ok": False, "resumo": f"Não fecho '{alvo}': é um processo essencial do Windows."}
+
+    janelas = _janelas_do_app(exes, titulos)
+    pids = set(_pids_por_nome(exes))
+    for j in janelas:
+        proc_real = str(j.get("processo_real") or "").lower()
+        if j.get("pid_real") and proc_real and proc_real not in _PROCESSOS_PROTEGIDOS:
+            pids.add(int(j["pid_real"]))
+    if not janelas and not pids:
+        return {"ok": False, "resumo": f"'{alvo}' não está em execução (nenhuma janela ou processo encontrado)."}
+
+    for j in janelas:
+        janelas_win.enviar_wm_close(j["hwnd"])
+
+    def _abertas():
+        return [j for j in janelas if janelas_win.janela_aberta(j["hwnd"])]
+
+    def _vivos():
+        return [p for p in pids if _pid_vivo(p)]
 
     inicio = time.monotonic()
-    while _restantes() and (time.monotonic() - inicio) < timeout:
-        time.sleep(0.3)
+    while (time.monotonic() - inicio) < timeout:
+        abertas = _abertas()
+        if not abertas and not _vivos():
+            break
+        # Janelas já fecharam: o que restar é processo de fundo (bandeja) — vai para a fase 2.
+        if not abertas and (time.monotonic() - inicio) >= min(timeout, 2.0):
+            break
+        time.sleep(0.25)
 
-    pendentes = _restantes()
-    if pendentes:
-        for pid in pendentes:
-            try:
-                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=5, shell=False)
-            except Exception:
-                pass
+    abertas = _abertas()
+    if abertas and not forcar:
+        return {
+            "ok": False,
+            "resumo": (
+                f"Pedi para fechar '{alvo}', mas a janela continua aberta — provavelmente o app está "
+                "perguntando se quer salvar alterações. Confira na tela; se quiser, peça para forçar "
+                "(o que não foi salvo será perdido)."
+            ),
+        }
+
+    alvos_kill = set(_vivos())
+    if forcar:
+        for j in abertas:
+            proc_real = str(j.get("processo_real") or "").lower()
+            if j.get("pid_real") and proc_real and proc_real not in _PROCESSOS_PROTEGIDOS:
+                alvos_kill.add(int(j["pid_real"]))
+    for pid in alvos_kill:
+        _encerrar_pid(pid)
+    inicio = time.monotonic()
+    while [p for p in alvos_kill if _pid_vivo(p)] and (time.monotonic() - inicio) < 3.0:
+        time.sleep(0.25)
+    for pid in [p for p in alvos_kill if _pid_vivo(p)]:
+        _forcar_encerramento_pid(pid)
+    if alvos_kill:
         time.sleep(0.5)
-        pendentes = _restantes()
 
-    if pendentes:
-        return f"Não consegui confirmar o fechamento de '{alvo}' (PID(s) {pendentes} ainda ativo(s) no Windows)."
-    return f"'{alvo}' fechado — confirmado no Windows (processo(s) encerrado(s))."
+    pendentes = _vivos()
+    abertas = _abertas()
+    if pendentes or abertas:
+        detalhe = f"PID(s) {sorted(pendentes)} ainda ativo(s)" if pendentes else "janela ainda aberta"
+        return {"ok": False, "resumo": f"Não consegui confirmar o fechamento de '{alvo}' ({detalhe} no Windows)."}
+    return {"ok": True, "resumo": f"'{alvo}' fechado — confirmado no Windows (janela e processo encerrados)."}
 
 
 # --- Mozilla Firefox Nativo (UIA Accessibility + Set-of-Mark + Marionette 2828 opcional) ---

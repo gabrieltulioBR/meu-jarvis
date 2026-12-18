@@ -133,8 +133,8 @@ def jarvis_abrir_app(alvo):
 def jarvis_fechar_app(alvo):
     from core.tools.desktop import fechar_app
 
-    res = str(fechar_app(alvo))
-    return "confirmado no Windows" in res, res
+    res = fechar_app(alvo)
+    return bool(res["ok"]), str(res["resumo"])
 
 
 def jarvis_enviar_whatsapp(contato, mensagem):

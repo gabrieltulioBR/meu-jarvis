@@ -443,10 +443,16 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "fechar_app",
-            "description": "Fecha/encerra um aplicativo Windows pelo nome (ex.: discord, notepad, spotify) e confirma no sistema que o processo realmente sumiu antes de reportar sucesso.",
+            "description": "Fecha um aplicativo Windows pelo nome (ex.: calculadora, bloco de notas, whatsapp, discord) como o botão X e confirma no sistema que fechou. Funciona com apps da Microsoft Store. Se o app perguntar se quer salvar, NÃO força: informe o usuário.",
             "parameters": {
                 "type": "object",
-                "properties": {"alvo": {"type": "string"}},
+                "properties": {
+                    "alvo": {"type": "string"},
+                    "forcar": {
+                        "type": "boolean",
+                        "description": "Só true se o usuário pedir explicitamente para forçar (perde o que não foi salvo).",
+                    },
+                },
                 "required": ["alvo"],
             },
         },
@@ -1683,9 +1689,8 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
             return resposta_estruturada("Não encontrei" not in res, res)
 
         if nome == "fechar_app":
-            res = fechar_app(args.get("alvo", ""))
-            ok = res.startswith("'") and "fechado" in res and "confirmado" in res
-            return resposta_estruturada(ok, res)
+            res = fechar_app(args.get("alvo", ""), forcar=bool(args.get("forcar", False)))
+            return resposta_estruturada(res["ok"], res["resumo"])
 
         if nome == "buscar_no_pc":
             return resposta_estruturada(True, buscar_no_pc(args.get("termo", "")))
