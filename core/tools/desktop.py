@@ -257,8 +257,26 @@ def _caminho_firefox():
     return shutil.which("firefox")
 
 
+_PREFIXOS_ALVO_APP = ("o ", "a ", "os ", "as ", "meu ", "minha ", "app ", "aplicativo ", "programa ")
+
+
+def normalizar_alvo_app(alvo):
+    """Tira artigos/possessivos PT-BR do início ('meu WhatsApp' -> 'WhatsApp')."""
+    texto = " ".join(str(alvo or "").split())
+    mudou = True
+    while mudou:
+        mudou = False
+        for pref in _PREFIXOS_ALVO_APP:
+            if texto.lower().startswith(pref) and len(texto) > len(pref):
+                texto = texto[len(pref):].lstrip()
+                mudou = True
+    return texto
+
+
 def abrir_app(alvo, tipo="app"):
     alvo = str(alvo or "").strip()
+    if tipo == "app":
+        alvo = normalizar_alvo_app(alvo)
     if tipo == "youtube":
         os.startfile(f"https://www.youtube.com/results?search_query={urllib.parse.quote(alvo)}")
         return f"Pesquisa '{alvo}' aberta no YouTube."
@@ -362,7 +380,7 @@ _PROCESSOS_PROTEGIDOS = {
 
 def fechar_app(alvo, timeout=6.0):
     """Encerra um app pelo nome e CONFIRMA no Windows (via psutil) que o processo sumiu antes de dizer que fechou."""
-    alvo = str(alvo or "").strip()
+    alvo = normalizar_alvo_app(alvo)
     chave = alvo.lower()
     nomes_proc = _MAPA_PROCESSOS_FECHAR.get(chave)
     if not nomes_proc:

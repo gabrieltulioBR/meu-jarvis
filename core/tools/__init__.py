@@ -1,4 +1,5 @@
 """Pacote modular de ferramentas do J.A.R.V.I.S. com contrato estruturado e descoberta compacta."""
+import re
 import unicodedata
 
 from core.cloud_memory import reconciliar_memoria_nuvem, sincronizar_memoria_nuvem
@@ -2250,6 +2251,26 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
             f"Erro ao executar {nome}: {exc}",
             proximo_passo="Inspecione a tela ou verifique os parâmetros antes de tentar novamente.",
         )
+
+
+_RE_FALHA_INTERNA = re.compile(
+    r"FALHOU \(ok=false\)\s*[—-]\s*a ação '[^']*' NÃO foi concluída\.\s*"
+    r"Diga isso ao usuário, não afirme sucesso\.\s*(?:Detalhe:\s*)?",
+    re.IGNORECASE,
+)
+
+
+def limpar_texto_interno(texto):
+    """Troca a instrução interna de falha de tool por frase natural antes de ir ao chat."""
+    texto = str(texto or "")
+    if "FALHOU (ok=false)" not in texto:
+        return texto
+
+    def _subst(m):
+        resto = texto[m.end():].strip()
+        return "Não consegui concluir: " if resto else "Não consegui concluir essa ação."
+
+    return _RE_FALHA_INTERNA.sub(_subst, texto)
 
 
 def executar_ferramenta(nome, args=None, on_shutdown=None):

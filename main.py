@@ -90,6 +90,7 @@ from core.speech import (
 from core.tools import (
     TOOLS_SCHEMA,
     executar_ferramenta,
+    limpar_texto_interno,
     resumo_ambiente_leve,
     selecionar_ferramentas_ollama,
     selecionar_ferramentas_para_texto,
@@ -2697,7 +2698,7 @@ class JarvisAPI:
                     pass
             if not self._voice.turno_ativo(turno_id) or origem == "Cancelado":
                 return False
-            resposta = self._ia._deduplicar_texto(resposta)
+            resposta = self._ia._deduplicar_texto(limpar_texto_interno(resposta))
             if not resposta:
                 return False
             with self._lock:
