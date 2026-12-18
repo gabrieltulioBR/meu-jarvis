@@ -70,7 +70,7 @@ em `C:\` nem no Desktop do usuário.
 .venv\Scripts\python.exe -m pytest tests/ -q
 ```
 
-Baseline conhecido: **343 passed / 4 skipped / 0 xfailed / 0 failed** (repaginação Fases 0-3 concluída).
+Baseline conhecido: **396 passed / 4 skipped / 0 xfailed / 0 failed** (repaginação Fases 0-3 concluída).
 Banco único: `core.memory.DB_PATH` (o grafo lê de lá); o conftest isola só esse ponto.
 - `tests/conftest.py` isola TODO teste (banco, preferências, biometria, mente,
   notas vão para pasta temporária). Nunca escreva teste que toque

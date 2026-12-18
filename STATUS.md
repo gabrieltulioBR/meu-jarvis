@@ -209,3 +209,13 @@ IMPLEMENTAÇÃO completa — os 4 ajustes do pedido 7b61 estão aplicados e vali
 - [x] 3.4 `core/cerebro/constantes.py` extraído; o loop de `responder()` NÃO foi dividido (risco alto, interface intacta).
 - pytest: 343 passed / 4 skipped / 0 xfailed / 0 failed. NÃO validado no app real: reinício do PortAudio com
   headset físico e o Edge TTS ao vivo (só testes unitários).
+
+## Revisão 3 (ultrareview) — itens 1-8 corrigidos
+Cada item tem teste de regressão (`tests/test_revisao3_*.py`, `test_aprovacao_mcp.py`, `test_segredos.py`).
+- Git de leitura só nas formas exatas (`branch/tag/remote/reflog`) e `editar_arquivo` pede confirmação (`core/aprovacao.py`).
+- `modo_autonomo` é espelho de `modo_aprovacao == "tudo"`; salvar ajustes do Studio não muda o modo escolhido.
+- `core/segredos.py`: operadores/curingas comuns do PowerShell não são mais "arquivo protegido"; ofuscação forte segue barrada.
+- `_RE_PEDIU_CONFIRMACAO` não casa "confirmada"; trava anti-mentira só deixa passar pergunta/observação/recusa sem afirmar sucesso.
+- Card de aprovação: Studio minimizado é restaurado; JS preserva card pendente ao redesenhar; `_studio_minimizado` zera ao criar/fechar janela.
+- Item 9 (decisão): binários (`model-pt/`, `vozes/`) seguem fora do git, sem LFS; o teste de voz pula a etapa dos clipes quando eles não existem.
+- Baseline: 396 passed / 4 skipped.
