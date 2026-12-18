@@ -236,6 +236,10 @@ def buscar_texto_arquivos(termo, pasta="."):
     alvo_dir = str(resolver_caminho(pasta, "") if pasta and pasta != "." else os.getcwd())
     if not os.path.exists(alvo_dir):
         return f"Pasta não encontrada: {alvo_dir}"
+    if caminho_protegido(alvo_dir):
+        return f"Bloqueado: {MOTIVO_BLOQUEIO}: {alvo_dir}"
+    if not os.path.isdir(alvo_dir):
+        return f"A busca precisa de uma pasta, não de um arquivo: {alvo_dir}"
 
     rg_bin = shutil.which("rg")
     if not rg_bin:
@@ -247,12 +251,12 @@ def buscar_texto_arquivos(termo, pasta="."):
         try:
             res = subprocess.run(
                 [
-                    rg_bin, "-n", "-i", "--max-count", "3", "--max-filesize", "2M",
+                    rg_bin, "-n", "-i", "-F", "--with-filename", "--no-heading", "--max-count", "3", "--max-filesize", "2M",
                     "--glob", "!.venv/**", "--glob", "!node_modules/**", "--glob", "!.git/**",
                     "--glob", "!.env", "--glob", "!.env.*", "--glob", "!jarvis_memory.db*",
                     "--glob", "!preferencias.json", "--glob", "!owner_voice.json",
                     "--glob", "!owner_face.jpg", "--glob", "!biometric_vault*", "--glob", "!biometric_vault*/**",
-                    q, alvo_dir,
+                    "-e", q, "--", alvo_dir,
                 ],
                 capture_output=True,
                 text=True,
@@ -262,11 +266,13 @@ def buscar_texto_arquivos(termo, pasta="."):
                 shell=False,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
-            linhas = [
-                sanitizar_segredos(ln.strip())
-                for ln in (res.stdout or "").splitlines()
-                if ln.strip() and not caminho_protegido(re.match(r"^(?:[A-Za-z]:)?[^:]*", ln.strip()).group(0))
-            ][:20]
+            linhas = []
+            for ln in (res.stdout or "").splitlines():
+                m = re.match(r"^((?:[A-Za-z]:)?[^:]+):\d+:", ln.strip())
+                # Falha fechada: linha sem "caminho:número:" legível ou de arquivo protegido é descartada.
+                if m and not caminho_protegido(m.group(1)):
+                    linhas.append(sanitizar_segredos(ln.strip()))
+            linhas = linhas[:20]
             if not linhas:
                 return f"Nenhuma ocorrência de '{q}' encontrada em {alvo_dir}."
             return f"Ocorrências de '{q}':\n" + "\n".join(linhas)

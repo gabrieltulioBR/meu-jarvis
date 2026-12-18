@@ -109,3 +109,14 @@ def test_buscar_texto_arquivos_ignora_segredos(tmp_path, monkeypatch, usar_rg):
         monkeypatch.setattr(web_system.shutil, "which", lambda *_a, **_k: None)
     r = web_system.buscar_texto_arquivos("palavra_secreta_xyz", str(tmp_path))
     assert "ok.txt" in r and ".env" not in r and "preferencias.json" not in r
+
+
+def test_buscar_texto_arquivos_recusa_alvo_protegido_ou_arquivo(tmp_path):
+    from core.tools import web_system
+
+    (tmp_path / ".env").write_text("palavra_xyz")
+    (tmp_path / "ok.txt").write_text("palavra_xyz")
+    assert web_system.buscar_texto_arquivos("palavra_xyz", str(tmp_path / ".env")).startswith("Bloqueado")
+    assert "pasta" in web_system.buscar_texto_arquivos("palavra_xyz", str(tmp_path / "ok.txt"))
+    # termo com cara de opção/regex não quebra a busca (-F, -e)
+    assert "Nenhuma" in web_system.buscar_texto_arquivos("-palavra|(", str(tmp_path))
