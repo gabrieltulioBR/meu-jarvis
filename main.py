@@ -100,74 +100,21 @@ from core.tools import (
 )
 from core.voice import WAKE, VoiceEngine
 
-_GATILHOS_CONTEXTO_TELA = re.compile(
-    r"\b("
-    r"esse contato|essa conversa|esse cara|essa pessoa|"
-    r"mand[ae]\s+p(?:a)?ra\s+el[ea]|envi[ae]\s+p(?:a)?ra\s+el[ea]|"
-    r"clic[ae]\s+a[ií]|clic[ae]\s+ali|clic[ae]\s+nisso|"
-    r"olh[ae]\s+na\s+tela|vej[ae]\s+na\s+tela|v[eê]\s+na\s+tela|"
-    r"o\s+que\s+(?:tem|est[aá]|t[aá])\s+na\s+(?:minha\s+)?tela|"
-    r"(?:olh[ae]|vej[ae]|v[eê]|analis[ae]|descrev[ae])\s+(?:a\s+)?minha\s+tela|"
-    r"fech[ae]\s+isso|apag[ae]\s+isso|l[eê](?:ia)?\s+isso|"
-    r"nesse\s+bot[aã]o|nessa\s+janela|aqui\s+na\s+tela|"
-    r"na\s+tela|nessa\s+aba|nessa\s+p[aá]gina|no\s+navegador|esse\s+link|esse\s+bot[aã]o"
-    r")\b",
-    re.I,
+from core.cerebro import erros as _cerebro_erros, intencao as _cerebro_intencao, saida as _cerebro_saida
+from core.cerebro.intencao import (  # noqa: F401  (nomes antigos de main continuam válidos)
+    _GATILHOS_CONTEXTO_TELA,
+    _MAX_PROVEDORES_ANTI_MENTIRA,
+    _PADRAO_INTENCAO_INTERNET,
+    _PADRAO_INTENCAO_LOCAL,
+    _RE_ACAO_PC_CRITICA,
+    _RE_AFIRMA_SUCESSO,
+    _RE_CONFIRMACAO_CURTA,
+    _RE_OBJETO_ENVIO,
+    _RE_PEDIU_CONFIRMACAO,
+    _RE_VERBO_ENVIO,
+    RESPOSTA_SEM_TOOL,
+    eh_pedido_acao_pc,
 )
-
-# Verbos de alta precisão para AÇÃO REAL no PC/app (não conversa). Deliberadamente NÃO inclui
-# verbos genéricos/criativos como "criar"/"fazer"/"mostrar" (usados o tempo todo em pedidos de
-# conversa/criação de conteúdo), para não forçar tool_choice="required" em turnos que não precisam
-# de ferramenta nenhuma. Serve só para destravar a checagem anti-mentira de "Fechando... Done." sem executar.
-_RE_ACAO_PC_CRITICA = re.compile(
-    r"\b("
-    r"fech[ae](?:r)?|encerr[ae](?:r)?|mat[ae](?:r)?|"
-    r"abr[ae](?:r)?|clic[ae](?:r)?|digit[ae](?:r)?|pression[ae](?:r)?|"
-    r"apag(?:a|ar|ue|e)|delet[ae](?:r)?"
-    r")\b",
-    re.I,
-)
-# "manda"/"envia" sozinhos são ambíguos ("me manda uma piada"): só contam como ação com objeto
-# de envio real (mensagem, arquivo, WhatsApp...) ou destinatário ("pra Ana").
-_RE_VERBO_ENVIO = re.compile(r"\b(envi[ae](?:r)?|mand[ae](?:r)?)\b", re.I)
-_RE_OBJETO_ENVIO = re.compile(
-    r"\b(mensagem|msg|whats\w*|zap|e-?mail|arquivo|foto|imagem|audio|áudio|documento|pdf)\b"
-    r"|\b(?:pra|para|pro|pros|pras)\s+(?!mim\b|eu\b|gente\b|n[oó]s\b|voc[eê]\b)[a-zà-ú]{2,}",
-    re.I,
-)
-# Texto que AFIRMA ter feito a ação. Depois da tentativa forçada (tool_choice="required"), texto
-# sem ferramenta só é descartado se afirmar sucesso; pergunta/esclarecimento ("para quem envio?",
-# "vi Ana na tela") é resposta honesta e passa.
-_RE_AFIRMA_SUCESSO = re.compile(
-    r"\b(feito|pronto|prontinho|done|conclu[ií]d[oa]s?|enviad[oa]s?|mandad[oa]s?|fechad[oa]s?|"
-    r"abert[oa]s?|apagad[oa]s?|deletad[oa]s?|encerrad[oa]s?|executad[oa]s?|clicad[oa]s?|"
-    r"enviei|mandei|fechei|abri|apaguei|deletei|encerrei|cliquei|digitei|executei|"
-    r"fechando|abrindo|enviando|mandando|apagando|encerrando)\b",
-    re.I,
-)
-# Quantos provedores a trava anti-mentira tenta antes de responder honesto (não gasta a fila toda).
-_MAX_PROVEDORES_ANTI_MENTIRA = 2
-RESPOSTA_SEM_TOOL = "Não consegui acionar a ferramenta para executar essa ação."
-# "sim" / "pode mandar" depois de um pedido de confirmação do Jarvis.
-_RE_CONFIRMACAO_CURTA = re.compile(
-    r"^(?:sim|s|pode|pode sim|pode mandar|pode enviar|pode ir|pode fazer|manda|envia|confirmo|"
-    r"confirmado|confirma|ok|isso|isso mesmo|claro|positivo|fechou|beleza|vai)$"
-)
-_RE_PEDIU_CONFIRMACAO = re.compile(
-    r"confirm|\(sim/n[aã]o\)|\bposso (?:enviar|mandar|apagar|fechar|executar|prosseguir|continuar)"
-    r"|\bdeseja que eu\b|\bquer que eu (?:envie|mande|apague|feche|execute|prossiga)|\bdevo (?:enviar|mandar|apagar)",
-    re.I,
-)
-
-
-def eh_pedido_acao_pc(texto) -> bool:
-    """Pedido de AÇÃO real no PC/app (abrir, fechar, clicar, apagar, enviar mensagem...)."""
-    t = str(texto or "")
-    if _RE_ACAO_PC_CRITICA.search(t):
-        return True
-    return bool(_RE_VERBO_ENVIO.search(t) and _RE_OBJETO_ENVIO.search(t))
-
-
 # sanitizar_segredos vive em core/segredos.py (cópia única); reexportada aqui por compatibilidade.
 from core.segredos import sanitizar_segredos  # noqa: E402,F401
 
@@ -246,25 +193,6 @@ def prompt(consulta=""):
 
 
 RESPOSTA_OFFLINE_INTERNET = "No momento eu não posso, pois estou sem acesso à internet."
-
-_PADRAO_INTENCAO_LOCAL = re.compile(
-    r"\b(?:memoria local|minha memoria|minhas notas|nota rapida|notas salvas|status do pc|uso de ram|uso de cpu|que horas|que dia|tirar print|diagnosticar sistema|lembrete)\b",
-    re.I,
-)
-_PADRAO_INTENCAO_INTERNET = re.compile(
-    r"(?:"
-    r"https?://|www\.|\b[a-z0-9\-]+\.(?:com(?:\.br)?|org|net|gov\.br|io)\b|"
-    r"\b(?:pesquis\w*|busc\w*|procur\w*|consult\w*)\s+(?:na\s+(?:web|internet)|no\s+(?:google|youtube|bing)|online)\b|"
-    r"\b(?:abr\w*|acess\w*|entr\w*)\s+(?:o\s+|a\s+|no\s+|na\s+)?(?:site|youtube|google|github|instagram|twitter|netflix|gmail|whatsapp\s+web)\b|"
-    r"\b(?:previsao\s+do\s+tempo|como\s+esta\s+o\s+tempo|vai\s+chover|clima\s+(?:hoje|agora|em)|temperatura\s+(?:hoje|agora|em))\b|"
-    r"\b(?:ultimas\s+noticias|noticias\s+(?:de\s+hoje|sobre|do\s+dia)|principais\s+noticias)\b|"
-    r"\b(?:cotacao\s+d[oa]|quanto\s+(?:esta|ta|custa)\s+o\s+(?:dolar|euro|bitcoin)|preco\s+do\s+(?:dolar|euro|bitcoin)|bolsa\s+de\s+valores)\b|"
-    r"\b(?:placar\s+do\s+jogo|resultado\s+do\s+jogo|quem\s+ganhou\s+o\s+jogo|tabela\s+do\s+brasileirao|resultado\s+da\s+mega)\b|"
-    r"\b(?:envi\w*|mand\w*)\s+(?:uma\s+|um\s+)?(?:mensagem|zap|oi|audio|email|e-mail)?\s*(?:no\s+|pelo\s+|via\s+|por\s+)?(?:whatsapp|whats|zap|email|e-mail)\b|"
-    r"\b(?:sincroniz\w*|enviar|baixar|consultar)\s+.*?\b(?:google\s+drive|drive|nuvem)\b"
-    r")",
-    re.I,
-)
 
 
 class Cerebro:
@@ -544,34 +472,6 @@ class Cerebro:
             "Ollama": None,
         }.get(nome)
 
-    @staticmethod
-    def _eh_erro_429(exc):
-        if getattr(exc, "status_code", None) == 429:
-            return True
-        txt = str(exc or "").lower()
-        return "429" in txt or "rate limit" in txt or "too many requests" in txt or "resource_exhausted" in txt
-
-    @staticmethod
-    def _eh_erro_auth(exc):
-        if getattr(exc, "status_code", None) in (401, 403):
-            return True
-        txt = str(exc or "").lower()
-        return "401" in txt or "403" in txt or "invalid api key" in txt or "unauthorized" in txt
-
-    @staticmethod
-    def _eh_erro_pagamento(exc):
-        if getattr(exc, "status_code", None) == 402:
-            return True
-        txt = str(exc or "").lower()
-        return "402" in txt or "payment required" in txt or "insufficient credits" in txt
-
-    @staticmethod
-    def _eh_erro_modelo(exc):
-        if getattr(exc, "status_code", None) in (404, 410):
-            return True
-        txt = str(exc or "").lower()
-        return "404" in txt or "410" in txt or "model not found" in txt or "does not exist" in txt or "decommissioned" in txt
-
     def _registrar_erro_provedor(self, nome, exc, modelo=None):
         """Aplica cooldown inteligente (404/410 só no modelo, 402/429 rápido no OpenRouter ou backoff/rotação, 401/403 longo)."""
         agora = time.monotonic()
@@ -626,42 +526,6 @@ class Cerebro:
             ant = self._latencia_ms.get(nome)
             self._latencia_ms[nome] = float(latencia_ms) if ant is None else (ant * 0.65 + float(latencia_ms) * 0.35)
 
-    @staticmethod
-    def _reparar_json_argumentos(bruto) -> dict:
-        """Repara localmente JSON malformado de tool-calls antes de desperdiçar outra chamada ao LLM."""
-        if isinstance(bruto, dict):
-            return bruto
-        txt = str(bruto or "").strip()
-        if not txt:
-            return {}
-        try:
-            parsed = json.loads(txt)
-            return parsed if isinstance(parsed, dict) else {}
-        except ValueError:
-            pass
-        # Remove cercas markdown ```json ... ```
-        limpo = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.I | re.S).strip()
-        inicio = limpo.find("{")
-        if inicio >= 0:
-            limpo = limpo[inicio:]
-        # Fecha chaves faltantes e remove vírgulas pendentes antes de } ou ]
-        limpo = re.sub(r",\s*([}\]])", r"\1", limpo)
-        if limpo.count("{") > limpo.count("}"):
-            limpo += "}" * (limpo.count("{") - limpo.count("}"))
-        try:
-            parsed = json.loads(limpo)
-            return parsed if isinstance(parsed, dict) else {}
-        except ValueError:
-            pass
-        # Fallback seguro para dict Python com aspas simples (ast.literal_eval)
-        try:
-            import ast
-
-            val = ast.literal_eval(limpo)
-            return val if isinstance(val, dict) else {}
-        except Exception:
-            return {}
-
     def _pedido_herdado_da_confirmacao(self, texto) -> str:
         """Se `texto` é um "sim" curto e a última fala do Jarvis pediu confirmação, devolve o
         pedido anterior do usuário (para herdar ferramentas e a trava anti-mentira). Senão, ""."""
@@ -682,107 +546,21 @@ class Cerebro:
                 return str(m["content"]).strip()[:600]
         return ""
 
-    @staticmethod
-    def _deve_parar_por_confirmacao(texto_res) -> bool:
-        low = str(texto_res or "").lower()
-        return any(
-            m in low
-            for m in (
-                "mais de um contato parecido",
-                "diga qual deles",
-                "protocolo de segurança bloqueado",
-                "operação cancelada.",
-            )
-        )
-
-    @staticmethod
-    def _acao_especulativa_falhou(texto_res, bruto):
-        if isinstance(bruto, dict) and bruto.get("ok") is False:
-            return True
-        low = str(texto_res or "").lower()
-        marcadores_erro = (
-            "não encontrad",
-            "nao encontrad",
-            "não encontrei",
-            "nao encontrei",
-            "não consegui confirmar",
-            "nao consegui confirmar",
-            "erro ao executar",
-            "id de elemento inválido",
-            "operação cancelada",
-            "nenhuma mensagem foi enviada",
-            "mensagem não enviada",
-            "ação ui desconhecida",
-            "ação de mouse desconhecida",
-            "ferramenta desconhecida",
-        )
-        return any(m in low for m in marcadores_erro)
-
-    @staticmethod
-    def _eh_pedido_documento(texto):
-        t = (texto or "").lower()
-        gatilhos = (
-            "pdf", "abnt", "trabalho", "redação", "redacao", "artigo",
-            "monografia", "tcc", "relatório", "relatorio", "página", "pagina",
-            "páginas", "paginas", "dissertação", "dissertacao"
-        )
-        return any(g in t for g in gatilhos)
-
-    @staticmethod
-    def _precisa_contexto_tela(texto):
-        return bool(_GATILHOS_CONTEXTO_TELA.search(str(texto or "")))
-
-    @staticmethod
-    def _deduplicar_texto(texto):
-        limpo = limpar_pensamento_interno(sanitizar_segredos(texto))
-        limpo = re.sub(r"\s*\((?:Chame|Execute|Use|Consulte)\s+[a-z]+_[a-z_]+(?:\([^()]*\))?[^()]*\)", "", limpo)
-        linhas = [l.strip() for l in limpo.splitlines() if l.strip()]
-        unicas = list(dict.fromkeys(linhas))
-        return "\n".join(unicas).strip()
-
-    @staticmethod
-    def _eh_saida_tecnica(texto):
-        s = str(texto or "").strip()
-        if not s:
-            return True
-        marcadores = ("Janela real:", "Controles Set-of-Mark:", "Traceback (most recent call last)", "[Screenshot anotada") 
-        return any(m in s for m in marcadores)
-
-    @staticmethod
-    def _normalizar_mensagens_texto(mensagens):
-        limpas = []
-        for m in mensagens:
-            conteudo = m.get("content")
-            if isinstance(conteudo, list):
-                partes = [p.get("text", "") for p in conteudo if isinstance(p, dict) and p.get("type") == "text"]
-                limpas.append({**m, "content": " ".join(p for p in partes if p)})
-            else:
-                limpas.append(m)
-        return limpas
-
-    @staticmethod
-    def _extrair_resultado_ferramenta(bruto):
-        if isinstance(bruto, dict):
-            screenshot_b64 = bruto.get("screenshot_b64")
-            texto_res = bruto.get("texto")
-            if not texto_res:
-                sem_img = {k: v for k, v in bruto.items() if k != "screenshot_b64"}
-                texto_res = json.dumps(sem_img, ensure_ascii=False)
-            return str(texto_res), screenshot_b64
-        return str(bruto), None
-
-    @staticmethod
-    def intencao_depende_internet(texto) -> bool:
-        """Detecta pedidos que exigem conexão externa (busca web, clima/notícias/cotações, WhatsApp, Drive)."""
-        bruto = str(texto or "").strip()
-        if not bruto:
-            return False
-        norm = "".join(
-            c for c in unicodedata.normalize("NFD", bruto.lower()) if not unicodedata.combining(c)
-        )
-        if _PADRAO_INTENCAO_LOCAL.search(norm) and not re.search(r"\b(?:google\s+drive|nuvem|na\s+web|na\s+internet|no\s+google)\b", norm):
-            return False
-        return bool(_PADRAO_INTENCAO_INTERNET.search(norm))
+    # --- delegados para core/cerebro/ (mantêm a interface pública e os nomes antigos) ---
+    _eh_erro_429 = staticmethod(_cerebro_erros.eh_erro_429)
+    _eh_erro_auth = staticmethod(_cerebro_erros.eh_erro_auth)
+    _eh_erro_pagamento = staticmethod(_cerebro_erros.eh_erro_pagamento)
+    _eh_erro_modelo = staticmethod(_cerebro_erros.eh_erro_modelo)
+    _reparar_json_argumentos = staticmethod(_cerebro_saida.reparar_json_argumentos)
+    _deve_parar_por_confirmacao = staticmethod(_cerebro_saida.deve_parar_por_confirmacao)
+    _acao_especulativa_falhou = staticmethod(_cerebro_saida.acao_especulativa_falhou)
+    _deduplicar_texto = staticmethod(_cerebro_saida.deduplicar_texto)
+    _eh_saida_tecnica = staticmethod(_cerebro_saida.eh_saida_tecnica)
+    _normalizar_mensagens_texto = staticmethod(_cerebro_saida.normalizar_mensagens_texto)
+    _extrair_resultado_ferramenta = staticmethod(_cerebro_saida.extrair_resultado_ferramenta)
+    _eh_pedido_documento = staticmethod(_cerebro_intencao.eh_pedido_documento)
+    _precisa_contexto_tela = staticmethod(_cerebro_intencao.precisa_contexto_tela)
+    intencao_depende_internet = staticmethod(_cerebro_intencao.intencao_depende_internet)
 
     def _emitir_evento(self, tipo, dados=None):
         cb = self.on_evento

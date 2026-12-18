@@ -83,8 +83,18 @@ def caminho_protegido(caminho) -> bool:
     return False
 
 
-# Ofuscação que impede ler o NOME no texto: execução de string/base64 e acento grave.
-_RE_OFUSCACAO = re.compile(r"`|(?<![\w-])-e(?:nc(?:odedcommand)?)?\s+[A-Za-z0-9+/=]{8,}|\b(?:iex|invoke-expression)\b", re.I)
+# Ofuscação / construção dinâmica de texto que impede ler o NOME no comando: acento grave,
+# -EncodedCommand (qualquer abreviação, "-" ou "/"), shell aninhado (powershell/pwsh/cmd),
+# iex/Invoke-Expression/Invoke-Command, -join/-f/-replace, [char]/[scriptblock], ^ e %VAR%.
+_RE_OFUSCACAO = re.compile(
+    r"`|\^|%[A-Za-z_]+%"
+    r"|(?<![\w])[-/]e(?:c|nc?o?d?e?d?c?o?m?m?a?n?d?)?(?![\w-])"
+    r"|(?<![\w-])(?:powershell|pwsh|cmd)(?:\.exe)?(?![\w-])"
+    r"|\b(?:iex|invoke-expression|invoke-command|icm)\b"
+    r"|(?<![\w])-(?:join|f|replace|creplace|split)(?![\w-])"
+    r"|\[\s*(?:char|scriptblock|convert)\s*\]|\[system\.|\.invoke\(",
+    re.I,
+)
 _RE_CURINGA = re.compile(r"[*?\[]")
 _NOMES_PARA_CURINGA = tuple(_NOMES_SECRETOS) + ("biometric_vault",)
 

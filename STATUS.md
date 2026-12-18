@@ -178,5 +178,10 @@ IMPLEMENTAÇÃO completa — os 4 ajustes do pedido 7b61 estão aplicados e vali
   estado quando a janela reaparece. Revisão de segurança: `comando_toca_arquivo_protegido` agora cobre curinga,
   concatenação, acento grave, -EncodedCommand e iex (defesa em camadas; proteção forte = ACL, fora do escopo).
   pytest 296/4/1x. Validação visual no app real NÃO feita (sem sessão gráfica).
-- [ ] 2.4 DB_PATH único + core/cerebro/
-- [ ] 2.5 validação, CLAUDE.md, push
+- [x] 2.4 `core.memoria_grafo` lê `core.memory.DB_PATH` (conftest isola um ponto só). `core/cerebro/` (`erros`,
+  `intencao`, `saida`): 14 helpers puros + regex movidos de `main.py` (3136 linhas), delegados na classe e nomes
+  antigos reexportados. `Cerebro.responder()` (estado + loop de agente) NÃO foi dividido: risco alto, fica p/ Fase 3.
+  Segurança (2ª revisão): bloqueio PowerShell cobre abreviações de -EncodedCommand, shell aninhado, -join/-f/-replace,
+  [char], `^`, %VAR%. É denylist por texto: proteção forte = ACL/mover segredos (não feito).
+- [x] 2.5 validação: pytest 309 passed / 4 skipped / 1 xfailed / 0 failed; CLAUDE.md atualizado; push na master.
+  PARADO antes da Fase 3.

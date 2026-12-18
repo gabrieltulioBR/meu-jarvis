@@ -12,6 +12,11 @@ em `C:\` nem no Desktop do usuário.
   NVIDIA NIM, Cerebras, SambaNova, Gemini, Grok, OpenRouter, Mistral, OpenAI,
   Ollama offline). Online: só nuvem. Offline: só Ollama, descarregado da RAM
   quando a internet volta.
+- `core/segredos.py` — ÚNICA cópia de `sanitizar_segredos` e do bloqueio de arquivos secretos
+  (`caminho_protegido`, `comando_toca_arquivo_protegido`): `.env`, `jarvis_memory.db`, `preferencias.json`,
+  `owner_voice.json`, `owner_face.jpg`, `biometric_vault`. Use sempre daqui; não recrie regex de chave.
+- `core/cerebro/` — partes puras extraídas de `Cerebro` (`erros`, `intencao`, `saida`); `main.py` reexporta
+  os nomes antigos. `Cerebro.responder()` ainda mora em `main.py`.
 - `core/tools/` — ferramentas executáveis (desktop, filesystem, PowerShell,
   WhatsApp, navegador, etc.), sempre retornando `{ok, resumo, ...}` honesto —
   nunca afirmar sucesso sem reler/confirmar no disco ou na tela.
@@ -65,7 +70,8 @@ em `C:\` nem no Desktop do usuário.
 .venv\Scripts\python.exe -m pytest tests/ -q
 ```
 
-Baseline conhecido: **229 passed / 4 skipped / 1 xfailed / 0 failed**.
+Baseline conhecido: **309 passed / 4 skipped / 1 xfailed / 0 failed**.
+Banco único: `core.memory.DB_PATH` (o grafo lê de lá); o conftest isola só esse ponto.
 - `tests/conftest.py` isola TODO teste (banco, preferências, biometria, mente,
   notas vão para pasta temporária). Nunca escreva teste que toque
   `jarvis_memory.db`/`preferencias.json` reais; novos caminhos de dados
