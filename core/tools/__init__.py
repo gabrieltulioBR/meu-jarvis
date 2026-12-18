@@ -14,6 +14,7 @@ from core.tools.desktop import (
     digitar_texto,
     enviar_whatsapp,
     enviar_whatsapp_inteligente,
+    fechar_app,
     focar_janela,
     ler_conversa_whatsapp,
     pressionar_atalho,
@@ -433,6 +434,18 @@ TOOLS_SCHEMA = [
                     "alvo": {"type": "string"},
                     "tipo": {"type": "string", "enum": ["app", "youtube", "google", "whatsapp_ligar"], "default": "app"},
                 },
+                "required": ["alvo"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fechar_app",
+            "description": "Fecha/encerra um aplicativo Windows pelo nome (ex.: discord, notepad, spotify) e confirma no sistema que o processo realmente sumiu antes de reportar sucesso.",
+            "parameters": {
+                "type": "object",
+                "properties": {"alvo": {"type": "string"}},
                 "required": ["alvo"],
             },
         },
@@ -1349,13 +1362,14 @@ TOOLS_SCHEMA = [
 _CATEGORIAS = {
     "vision": {"inspecionar_janela_ativa", "analisar_tela_atual", "dar_zoom_regiao_tela", "verificar_texto_na_tela", "clicar_elemento_id", "interagir_elemento_ui", "apontar_na_tela", "obter_print_tela", "tirar_print"},
     "security": {"gerenciar_biometria_voz", "protocolo_seguranca_facial"},
-    "desktop": {"controlar_navegador", "ler_conversa_whatsapp", "enviar_whatsapp", "digitar_texto", "pressionar_atalho", "controlar_mouse", "focar_janela", "abrir_teclado_virtual", "controlar_midia", "abrir_app"},
+    "desktop": {"controlar_navegador", "ler_conversa_whatsapp", "enviar_whatsapp", "digitar_texto", "pressionar_atalho", "controlar_mouse", "focar_janela", "abrir_teclado_virtual", "controlar_midia", "abrir_app", "fechar_app"},
     "documents": {"criar_pdf", "ler_arquivo", "analisar_audio", "analisar_video", "gerenciar_clipboard", "nota_rapida", "consultar_colecao"},
     "web_system": {"pesquisar_web", "executar_git_gh", "gerenciar_memoria", "evoluir_mente_jarvis", "gerenciar_skills", "sincronizar_memoria_nuvem", "diagnosticar_sistema", "agendar_lembrete", "status_pc", "buscar_no_pc", "gerenciar_sistema_arquivos", "executar_powershell", "desligar_jarvis"},
 }
 
 _NUCLEO_TOOLS = {
     "abrir_app",
+    "fechar_app",
     "pesquisar_web",
     "usar_agent_browser",
     "gerenciar_memoria",
@@ -1419,7 +1433,7 @@ def selecionar_ferramentas_para_texto(texto: str, usar_visao=False) -> list[dict
     # Prioriza ferramentas específicas da intenção + núcleo compacto (teto de 18 tools para não estourar TPM gratuito)
     permitidas = set(especificas)
     for n in _NUCLEO_TOOLS:
-        if len(permitidas) < 18 or n in ("enviar_whatsapp", "inspecionar_janela_ativa", "clicar_elemento_id", "gerenciar_sistema_arquivos", "obter_print_tela", "analisar_tela_atual", "abrir_app", "pesquisar_web", "executar_powershell"):
+        if len(permitidas) < 18 or n in ("enviar_whatsapp", "inspecionar_janela_ativa", "clicar_elemento_id", "gerenciar_sistema_arquivos", "obter_print_tela", "analisar_tela_atual", "abrir_app", "fechar_app", "pesquisar_web", "executar_powershell"):
             permitidas.add(n)
     selecionadas = [item for item in TOOLS_SCHEMA if item["function"]["name"] in permitidas]
     return selecionadas or list(TOOLS_SCHEMA)
@@ -1666,6 +1680,11 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
         if nome == "abrir_app":
             res = abrir_app(args.get("alvo", ""), tipo=args.get("tipo", "app"))
             return resposta_estruturada("Não encontrei" not in res, res)
+
+        if nome == "fechar_app":
+            res = fechar_app(args.get("alvo", ""))
+            ok = res.startswith("'") and "fechado" in res and "confirmado" in res
+            return resposta_estruturada(ok, res)
 
         if nome == "buscar_no_pc":
             return resposta_estruturada(True, buscar_no_pc(args.get("termo", "")))

@@ -11,6 +11,8 @@ import subprocess
 import time
 import urllib.parse
 
+import psutil
+
 from core.overlay import controle_visual
 from core.tools.vision_uia import (
     _bate_contato,
@@ -329,6 +331,81 @@ def abrir_app(alvo, tipo="app"):
         os.startfile(atalho)
         return f"'{os.path.basename(atalho)}' aberto com sucesso."
     return f"Não encontrei '{alvo}' instalado no Windows."
+
+
+_MAPA_PROCESSOS_FECHAR = {
+    "notepad": ["notepad.exe"],
+    "bloco de notas": ["notepad.exe"],
+    "calc": ["calc.exe"],
+    "calculadora": ["calc.exe"],
+    "discord": ["discord.exe"],
+    "spotify": ["spotify.exe"],
+    "whatsapp": ["whatsapp.exe"],
+    "vscode": ["code.exe"],
+    "vs code": ["code.exe"],
+    "visual studio code": ["code.exe"],
+    "firefox": ["firefox.exe"],
+    "mozilla firefox": ["firefox.exe"],
+    "navegador": ["firefox.exe"],
+    "chrome": ["chrome.exe"],
+    "edge": ["msedge.exe"],
+    "osk": ["osk.exe"],
+    "teclado virtual": ["osk.exe"],
+}
+
+# Processos do próprio Windows: nunca encerrar via fechar_app (travaria a sessão/Explorer).
+_PROCESSOS_PROTEGIDOS = {
+    "explorer.exe", "csrss.exe", "winlogon.exe", "wininit.exe", "services.exe",
+    "lsass.exe", "svchost.exe", "dwm.exe", "system", "smss.exe", "python.exe", "pythonw.exe",
+}
+
+
+def fechar_app(alvo, timeout=6.0):
+    """Encerra um app pelo nome e CONFIRMA no Windows (via psutil) que o processo sumiu antes de dizer que fechou."""
+    alvo = str(alvo or "").strip()
+    chave = alvo.lower()
+    nomes_proc = _MAPA_PROCESSOS_FECHAR.get(chave)
+    if not nomes_proc:
+        base = chave if chave.endswith(".exe") else f"{chave}.exe"
+        nomes_proc = [base]
+
+    alvos_norm = {n.lower() for n in nomes_proc}
+    if alvos_norm & _PROCESSOS_PROTEGIDOS:
+        return f"Não fecho '{alvo}': é um processo essencial do Windows."
+
+    pids_antes = [
+        p.pid for p in psutil.process_iter(["name"])
+        if (p.info.get("name") or "").lower() in alvos_norm
+    ]
+    if not pids_antes:
+        return f"'{alvo}' não está em execução (nenhum processo {sorted(alvos_norm)} encontrado)."
+
+    for pid in pids_antes:
+        try:
+            psutil.Process(pid).terminate()
+        except Exception:
+            pass
+
+    def _restantes():
+        return [pid for pid in pids_antes if psutil.pid_exists(pid)]
+
+    inicio = time.monotonic()
+    while _restantes() and (time.monotonic() - inicio) < timeout:
+        time.sleep(0.3)
+
+    pendentes = _restantes()
+    if pendentes:
+        for pid in pendentes:
+            try:
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=5, shell=False)
+            except Exception:
+                pass
+        time.sleep(0.5)
+        pendentes = _restantes()
+
+    if pendentes:
+        return f"Não consegui confirmar o fechamento de '{alvo}' (PID(s) {pendentes} ainda ativo(s) no Windows)."
+    return f"'{alvo}' fechado — confirmado no Windows (processo(s) encerrado(s))."
 
 
 # --- Mozilla Firefox Nativo (UIA Accessibility + Set-of-Mark + Marionette 2828 opcional) ---
