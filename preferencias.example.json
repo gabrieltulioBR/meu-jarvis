@@ -10,5 +10,5 @@
   "acesso_remoto": false,
   "gdrive_sync": false,
   "mcp_servers": [],
-  "modo_aprovacao": "tudo"
+  "modo_aprovacao": "sensiveis"
 }

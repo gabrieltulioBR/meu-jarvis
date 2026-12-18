@@ -47,6 +47,7 @@ from core.cognitive_engine import (
     buscar_experiencias_relevantes,
     registrar_experiencia,
 )
+from core.aprovacao import MODO_APROVACAO_PADRAO, MODOS_APROVACAO, precisa_aprovacao
 from core.commands import direto, normalizar
 from core.connectivity import esta_online, iniciar_monitor, parar_monitor, reportar_falha_rede, reportar_sucesso_rede, status_rede
 from core.hud import JanelaFlutuante, TAMANHOS, TOPO
@@ -1427,7 +1428,7 @@ class JarvisAPI:
         self._aprovacoes_lock = threading.Lock()
         self._aprovacoes_pendentes = {}
         self._chats_aprovados = set()
-        self._modo_aprovacao = "tudo"  # "perguntar" | "chat" | "tudo"
+        self._modo_aprovacao = MODO_APROVACAO_PADRAO  # "sensiveis" | "perguntar" | "chat" | "tudo"
         self._modo_app_principal = False
         self._flutuante_visivel = True
         self._hud = None
@@ -1482,10 +1483,16 @@ class JarvisAPI:
             self._local_stt |= bool(pref.get("local_stt"))
             if "modo_autonomo" in pref:
                 self._modo_autonomo = bool(pref.get("modo_autonomo"))
-            if pref.get("modo_aprovacao") in ("perguntar", "chat", "tudo"):
+            if pref.get("modo_aprovacao") in MODOS_APROVACAO:
                 self._modo_aprovacao = pref["modo_aprovacao"]
-            else:
-                self._modo_aprovacao = "tudo" if self._modo_autonomo else "perguntar"
+            if self._modo_aprovacao == "tudo" and not pref.get("aprovacao_sensiveis_migrada"):
+                # "tudo" era só o padrão antigo herdado do exemplo; o novo padrão confirma ações
+                # sensíveis. Migra UMA vez: se o usuário escolher "Acesso total" de novo, vale.
+                self._modo_aprovacao = MODO_APROVACAO_PADRAO
+                self._modo_autonomo = False
+                self._persistir_pref_campo(
+                    modo_aprovacao=self._modo_aprovacao, modo_autonomo=False, aprovacao_sensiveis_migrada=True
+                )
             if "modo_admin" in pref:
                 self._modo_admin = bool(pref.get("modo_admin"))
             if "face_auth" in pref:
@@ -2181,9 +2188,10 @@ class JarvisAPI:
             pass
 
     def definir_modo_aprovacao(self, modo):
-        """Define nível de permissão do agente: 'perguntar' (por ação), 'chat' (só neste chat) ou 'tudo' (acesso total)."""
+        """Nível de permissão: 'sensiveis' (padrão: só ações sensíveis), 'perguntar' (por ação),
+        'chat' (só neste chat) ou 'tudo' (acesso total)."""
         m = str(modo or "").strip().lower()
-        if m not in ("perguntar", "chat", "tudo"):
+        if m not in MODOS_APROVACAO:
             return {"ok": False, "modo": self._modo_aprovacao}
         self._modo_aprovacao = m
         cid = self._garantir_chat_ativo()
@@ -2195,7 +2203,9 @@ class JarvisAPI:
         else:
             self._chats_aprovados.discard(cid)
             self._modo_autonomo = False
-        self._persistir_pref_campo(modo_aprovacao=self._modo_aprovacao, modo_autonomo=self._modo_autonomo)
+        self._persistir_pref_campo(
+            modo_aprovacao=self._modo_aprovacao, modo_autonomo=self._modo_autonomo, aprovacao_sensiveis_migrada=True
+        )
         self._js_studio("modoAprovacaoAtualizado", self._modo_aprovacao)
         return {"ok": True, "modo": self._modo_aprovacao}
 
@@ -2215,9 +2225,7 @@ class JarvisAPI:
         import uuid
 
         cid = self._garantir_chat_ativo()
-        if self._modo_aprovacao == "tudo" or self._modo_autonomo:
-            return True
-        if cid in self._chats_aprovados:
+        if not precisa_aprovacao(self._modo_aprovacao, nome, args, chat_aprovado=cid in self._chats_aprovados):
             return True
 
         detalhe = json.dumps(args or {}, ensure_ascii=False, indent=2)[:900]
@@ -2390,6 +2398,11 @@ class JarvisAPI:
         self._movimento = movimento
         if modo_autonomo is not None:
             self._modo_autonomo = bool(modo_autonomo)
+            # Checkbox "autônomo" = Acesso total; desligá-lo volta ao padrão (só sensíveis).
+            if self._modo_autonomo:
+                self._modo_aprovacao = "tudo"
+            elif self._modo_aprovacao == "tudo":
+                self._modo_aprovacao = MODO_APROVACAO_PADRAO
         if modo_admin is not None:
             self._modo_admin = bool(modo_admin)
         if face_auth is not None:
@@ -2414,6 +2427,8 @@ class JarvisAPI:
                 local_stt=self._local_stt,
                 movimento=movimento,
                 modo_autonomo=self._modo_autonomo,
+                modo_aprovacao=self._modo_aprovacao,
+                aprovacao_sensiveis_migrada=True,
                 modo_admin=self._modo_admin,
                 face_auth=self._face_auth,
                 voice_auth=self._voice_auth,

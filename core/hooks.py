@@ -91,14 +91,16 @@ def pre_tool_use(nome: str, args: dict) -> dict:
                 "motivo": "Safety Net bloqueou modificação em diretório crítico do Windows.",
             }
 
-    # 4) Bloqueia envio de WhatsApp sem contato ou mensagem válidos
+    # 4) Bloqueia envio de WhatsApp sem mensagem ou sem destinatário (contato ou ID do elemento na tela).
+    # Antes usava "and": só bloqueava com os DOIS vazios, deixando passar mensagem vazia.
     if n == "enviar_whatsapp":
         contato = str(a.get("contato") or "").strip()
         msg = str(a.get("mensagem") or "").strip()
-        if not contato and not msg:
+        tem_elemento = a.get("elemento_id") not in (None, "")
+        if not msg or (not contato and not tem_elemento):
             return {
                 "permitir": False,
-                "motivo": "Informe pelo menos o contato e a mensagem antes de enviar no WhatsApp.",
+                "motivo": "Informe o contato e a mensagem antes de enviar no WhatsApp.",
             }
 
     return {"permitir": True, "motivo": ""}

@@ -2387,6 +2387,9 @@ class Teste(unittest.TestCase):
             with patch.object(mem, "DB_PATH", db_tmp):
                 api = JarvisAPI()
                 api._face_auth = True
+                # Este teste é da trava FACIAL; o card de aprovação (padrão "sensiveis") é coberto
+                # em tests/test_aprovacao_mcp.py — aqui fica em "tudo" para isolar o fluxo facial.
+                api._modo_aprovacao = "tudo"
                 api.chat_criar("Conversa Inicial")
 
                 # 1) Voz falha -> Fallback facial aprova -> libera conversa e adapta voz

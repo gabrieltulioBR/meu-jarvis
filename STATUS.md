@@ -32,8 +32,14 @@ comandos destrutivos); abrir/fechar app, print e consultas automáticos. Binári
   "manda/envia" só é ação com objeto/destinatário ("me manda uma piada" não força tool);
   "apague" passou a ser detectado. tests/test_anti_mentira.py (13). pytest 137/4/1x.
 
-Próximo passo exato: 1.5 (MCP via executar_ferramenta_estruturada + WhatsApp MCP exige confirmar="SIM";
-modo de aprovação padrão = só sensíveis; hooks.py:98 and→or).
+- [x] 1.5 `core/aprovacao.py`: modo padrão "sensiveis" (WhatsApp, apagar/sobrescrever arquivo,
+  PowerShell destrutivo, git push/reset/etc. pedem confirmação; abrir/fechar/print/consultas não).
+  Antigo padrão "tudo" migrado 1x (flag aprovacao_sensiveis_migrada); checkbox autônomo = "tudo".
+  UI: opção "Só ações sensíveis". MCP abrir/fechar/WhatsApp via executar_ferramenta_estruturada;
+  WhatsApp MCP exige confirmar="SIM" (smoke stdio real ok). hooks: WhatsApp exige mensagem E
+  (contato OU elemento_id). tests/test_aprovacao_mcp.py. pytest 162/4/1x.
+
+FASE 1 CONCLUÍDA. Próximo passo: push na master e PARAR — aguardar o usuário antes da Fase 2.
 
 ## Sessão 2026-12-17 (cérebro em grafo + rede neural Canvas 2D)
 - `core/memoria_grafo.py` (novo, stdlib): tabelas `grafo_nos`/`grafo_arestas` (+índices) no `jarvis_memory.db`; `registrar_relacao` (upsert de nós NOCASE, `peso += 1` por reforço), `extrair_e_salvar_texto` (regex PT-BR sem LLM; ignora segredos e textos >600 chars), `consultar_contexto_grafo` (BFS até 2 saltos, ordem por peso, incrementa `acessos`, retorna `(resumo<=400, nós)`; vazio -> `("", [])`).

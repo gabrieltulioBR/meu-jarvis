@@ -44,14 +44,23 @@ TOOLS = [
     },
     {
         "name": "jarvis_fechar_app",
-        "description": "Fecha um aplicativo e confirma via psutil que o PID sumiu.",
+        "description": "Fecha um aplicativo como o botão X (inclusive apps da Store) e confirma no Windows que fechou.",
         "inputSchema": _str({"alvo": "Nome do aplicativo."}, ["alvo"]),
     },
     {
         "name": "jarvis_enviar_whatsapp",
-        "description": "Envia mensagem no WhatsApp Desktop só se o nome exato do contato for confirmado no cabeçalho da conversa.",
+        "description": (
+            "Envia mensagem no WhatsApp Desktop só se o nome exato do contato for confirmado no cabeçalho "
+            "da conversa. Ação sensível: mostre contato e mensagem ao usuário e só chame com confirmar='SIM' "
+            "depois que ele aprovar."
+        ),
         "inputSchema": _str(
-            {"contato": "Nome exato do contato.", "mensagem": "Texto da mensagem."}, ["contato", "mensagem"]
+            {
+                "contato": "Nome exato do contato.",
+                "mensagem": "Texto da mensagem.",
+                "confirmar": "'SIM' somente depois que o usuário aprovou contato e mensagem.",
+            },
+            ["contato", "mensagem", "confirmar"],
         ),
     },
     {
@@ -123,27 +132,29 @@ def jarvis_falar(texto):
     return True, f"Falei com a voz {voz}."
 
 
-def jarvis_abrir_app(alvo):
-    from core.tools.desktop import abrir_app
+def _pelo_dispatcher(nome_interno, args):
+    """Mesmo caminho do agente: hooks Pre/PostToolUse + ok verificado de cada ferramenta."""
+    from core.tools import executar_ferramenta_estruturada
 
-    res = abrir_app(alvo)
-    return bool(res["ok"]), str(res["resumo"])
+    res = executar_ferramenta_estruturada(nome_interno, args)
+    return bool(res.get("ok")), str(res.get("resumo") or "")
+
+
+def jarvis_abrir_app(alvo):
+    return _pelo_dispatcher("abrir_app", {"alvo": alvo})
 
 
 def jarvis_fechar_app(alvo):
-    from core.tools.desktop import fechar_app
-
-    res = fechar_app(alvo)
-    return bool(res["ok"]), str(res["resumo"])
+    return _pelo_dispatcher("fechar_app", {"alvo": alvo})
 
 
-def jarvis_enviar_whatsapp(contato, mensagem):
-    from core.tools.desktop import enviar_whatsapp
-
-    res = enviar_whatsapp(contato=contato, mensagem=mensagem)
-    if isinstance(res, dict):
-        return bool(res.get("ok", True)), str(res.get("resumo") or res.get("texto") or res)
-    return True, str(res)
+def jarvis_enviar_whatsapp(contato, mensagem, confirmar=""):
+    if str(confirmar or "").strip().upper() != "SIM":
+        return False, (
+            "Envio não feito: WhatsApp é ação sensível. Mostre contato e mensagem ao usuário e repita "
+            "com confirmar='SIM' só depois que ele aprovar."
+        )
+    return _pelo_dispatcher("enviar_whatsapp", {"contato": contato, "mensagem": mensagem})
 
 
 def jarvis_print_tela():
@@ -169,7 +180,7 @@ _FUNCOES = {
     "jarvis_falar": lambda a: jarvis_falar(a.get("texto")),
     "jarvis_abrir_app": lambda a: jarvis_abrir_app(a.get("alvo")),
     "jarvis_fechar_app": lambda a: jarvis_fechar_app(a.get("alvo")),
-    "jarvis_enviar_whatsapp": lambda a: jarvis_enviar_whatsapp(a.get("contato"), a.get("mensagem")),
+    "jarvis_enviar_whatsapp": lambda a: jarvis_enviar_whatsapp(a.get("contato"), a.get("mensagem"), a.get("confirmar")),
     "jarvis_print_tela": lambda a: jarvis_print_tela(),
     "jarvis_memoria": lambda a: jarvis_memoria(a.get("acao"), a.get("texto")),
 }
@@ -194,7 +205,8 @@ def chamar_tool(nome, args):
         str(args.get("contato") or "").strip() and str(args.get("mensagem") or "").strip()
     ):
         return {"content": [{"type": "text", "text": "Informe contato e mensagem."}], "isError": True}
-    veredito = pre_tool_use(interno, args)
+    # abrir/fechar/WhatsApp passam pelos hooks dentro do dispatcher; as demais, aqui.
+    veredito = pre_tool_use(interno, args) if nome not in _NOME_INTERNO else {"permitir": True}
     if not veredito.get("permitir", True):
         return {"content": [{"type": "text", "text": str(veredito.get("motivo") or "Bloqueado.")}], "isError": True}
     try:

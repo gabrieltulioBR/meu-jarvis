@@ -1189,7 +1189,11 @@
     const admin = Boolean(document.getElementById("stChkAdmin")?.checked);
     const drive = Boolean(document.getElementById("stChkDrive")?.checked);
     const ok = await api().configurar(voz, wake, localStt, mov, auto, admin, faceAuth, null, voiceAuth, drive);
-    if (selModoAprovacao) selModoAprovacao.value = auto ? "tudo" : "perguntar";
+    // Mostra o modo que o backend realmente aplicou (autônomo = "tudo"; desligado = "sensiveis").
+    try {
+      const cfgAtual = typeof api().configuracao === "function" ? await api().configuracao() : null;
+      if (selModoAprovacao && cfgAtual && cfgAtual.modo_aprovacao) selModoAprovacao.value = cfgAtual.modo_aprovacao;
+    } catch (_e) { /* mantém o seletor como está */ }
     setFeedback("cfgFeedback", ok ? "Configurações salvas com sucesso!" : "Não foi possível salvar.");
   };
 

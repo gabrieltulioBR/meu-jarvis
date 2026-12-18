@@ -49,6 +49,10 @@ em `C:\` nem no Desktop do usuário.
   conversa; nunca usa `Ctrl+F` (abre busca *dentro* da conversa no WebView2) —
   usa a caixa de busca da sidebar ou `Ctrl+Alt+/`, com confirmação visual
   antes de digitar.
+- Aprovação (`core/aprovacao.py`): padrão `"sensiveis"` — pede confirmação só para
+  enviar WhatsApp, apagar/sobrescrever arquivo, PowerShell destrutivo e git que publica/
+  descarta; abrir/fechar app, print e consultas são automáticos. O MCP passa pelo mesmo
+  `executar_ferramenta_estruturada` e o WhatsApp via MCP exige `confirmar="SIM"`.
 - `executar_powershell`: destrutivos bloqueados sem `confirmar="SIM"`;
   command injection é intencional ali (execução real pedida pelo usuário), não
   é bug a "corrigir" removendo a feature.
@@ -61,7 +65,7 @@ em `C:\` nem no Desktop do usuário.
 .venv\Scripts\python.exe -m pytest tests/ -q
 ```
 
-Baseline conhecido: **101 passed / 4 skipped / 1 xfailed / 0 failed**.
+Baseline conhecido: **162 passed / 4 skipped / 1 xfailed / 0 failed**.
 - `tests/conftest.py` isola TODO teste (banco, preferências, biometria, mente,
   notas vão para pasta temporária). Nunca escreva teste que toque
   `jarvis_memory.db`/`preferencias.json` reais; novos caminhos de dados
