@@ -34,3 +34,8 @@ def test_texto_sem_tool_que_nao_e_pergunta_e_descartado(msg):
 def test_pergunta_de_esclarecimento_passa_mas_pergunta_com_sucesso_nao():
     assert resposta_sem_tool_e_honesta("Para quem devo enviar a mensagem?")
     assert not resposta_sem_tool_e_honesta("Aberto. Precisa de mais alguma coisa?")
+
+
+@pytest.mark.parametrize("msg", ["Vi Hallan Anderson na tela.", "Não encontrei o contato Ana.", "Preciso saber o nome exato."])
+def test_observacao_ou_recusa_honesta_sem_tool_passa(msg):
+    assert resposta_sem_tool_e_honesta(msg)

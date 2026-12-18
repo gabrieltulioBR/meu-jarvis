@@ -70,12 +70,23 @@ _RE_PEDIU_CONFIRMACAO = re.compile(
 )
 
 
+# Observação/recusa honesta sem ferramenta: "Vi Ana na tela.", "Não encontrei o contato.".
+_RE_OBSERVACAO_HONESTA = re.compile(
+    r"^\s*(?:vi|vejo|enxergo|n[aã]o (?:consegui|encontrei|achei|sei|foi poss[ií]vel|tenho)|preciso|"
+    r"qual|quem|onde|para quem|a quem|em qual)\b",
+    re.I,
+)
+
+
 def resposta_sem_tool_e_honesta(texto) -> bool:
-    """Texto sem ferramenta após a tentativa forçada só passa se for PERGUNTA/esclarecimento:
-    precisa conter "?" e não afirmar que a ação foi feita. Qualquer outra coisa é descartada
-    (lista de palavras de sucesso nunca cobre tudo: "removido", "digitado", "criado"...)."""
+    """Texto sem ferramenta após a tentativa forçada só passa se for PERGUNTA, observação ou
+    recusa explícita ("?" / "vi...", "não consegui...") e não afirmar que a ação foi feita.
+    Tudo o mais é descartado: lista de palavras de sucesso nunca cobre tudo
+    ("removido", "digitado", "criado"...)."""
     t = str(texto or "")
-    return "?" in t and not _RE_AFIRMA_SUCESSO.search(t)
+    if _RE_AFIRMA_SUCESSO.search(t):
+        return False
+    return "?" in t or bool(_RE_OBSERVACAO_HONESTA.search(t))
 
 
 def eh_pedido_acao_pc(texto) -> bool:
