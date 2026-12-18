@@ -101,6 +101,7 @@ from core.tools import (
 from core.voice import WAKE, VoiceEngine
 
 from core.cerebro import erros as _cerebro_erros, intencao as _cerebro_intencao, memoria_prompt as _cerebro_memoria, prompt as _cerebro_prompt, saida as _cerebro_saida
+from core.cerebro.constantes import ATALHOS_DIRETOS, ROTULOS_ACAO
 from core.cerebro.intencao import (  # noqa: F401  (nomes antigos de main continuam válidos)
     _GATILHOS_CONTEXTO_TELA,
     _MAX_PROVEDORES_ANTI_MENTIRA,
@@ -746,23 +747,7 @@ class Cerebro:
                 pass
 
         max_tokens_inicial = max(4096 if pedido_doc else 1400, int(plano_cog.get("max_tokens", 1400)))
-        atalhos_diretos = {
-            "abrir_app",
-            "status_pc",
-            "controlar_midia",
-            "tirar_print",
-            "criar_pdf",
-            "abrir_teclado_virtual",
-            "enviar_whatsapp",
-            "digitar_texto",
-            "pressionar_atalho",
-            "focar_janela",
-            "controlar_mouse",
-            "gerenciar_memoria",
-            "diagnosticar_sistema",
-            "nota_rapida",
-            "agendar_lembrete",
-        }
+        atalhos_diretos = ATALHOS_DIRETOS
 
         # Estado agnóstico preservado entre trocas de modelo/provedor no meio do turno (0 perda de memória, ferramentas ou progresso)
         passos_ja_executados = []
@@ -770,21 +755,7 @@ class Cerebro:
         ultima_imagem_handoff = None
         fila = self._escolher_fila(texto, usar_visao=usar_visao_inicial, pedido_doc=pedido_doc)
 
-        _ROTULOS_ACAO = {
-            "inspecionar_janela_ativa": "📸 Capturando e inspecionando a tela…",
-            "analisar_tela_atual": "👁️ Capturando print da tela para análise…",
-            "obter_print_tela": "📸 Tirando print da tela…",
-            "enviar_whatsapp": "💬 Acessando WhatsApp e verificando contato…",
-            "ler_conversa_whatsapp": "💬 Lendo conversa aberta no WhatsApp…",
-            "clicar_elemento_id": "🖱️ Clicando no elemento identificado na tela…",
-            "interagir_elemento_ui": "🖱️ Interagindo com controle na janela…",
-            "controlar_navegador": "🌐 Controlando o navegador Firefox…",
-            "usar_agent_browser": "🌐 Navegando e lendo página com Agent Browser…",
-            "pesquisar_web": "🔎 Pesquisando na internet…",
-            "escanear_rede_wifi": "📶 Escaneando sua rede Wi-Fi e dispositivos…",
-            "gerenciar_sistema_arquivos": "📁 Manipulando arquivos no PC…",
-            "executar_powershell": "⚡ Executando comando no sistema…",
-        }
+        _ROTULOS_ACAO = ROTULOS_ACAO
 
         for idx_fila, (nome, modelo) in enumerate(fila):
             if cancel_evt is not None and cancel_evt.is_set():

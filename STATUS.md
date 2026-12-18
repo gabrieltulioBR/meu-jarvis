@@ -1,6 +1,6 @@
 # STATUS — J.A.R.V.I.S. agente funcional (Blocos 1-5)
 
-Data: 2026-12-18 | Fase: REPAGINAÇÃO (Fases 0-1 aprovadas) | Branch: master | Usuário: gabrieltulioBR
+Data: 2026-12-18 | Fase: REPAGINAÇÃO CONCLUÍDA (Fases 0-3) | Branch: master | Usuário: gabrieltulioBR
 
 ## Repaginação 2026-12-18 (auditoria aprovada) — Fase 0 + Fase 1, parar antes da Fase 2
 Decisões do usuário: aprovação só para ações sensíveis (enviar WhatsApp, apagar arquivos,
@@ -194,3 +194,18 @@ IMPLEMENTAÇÃO completa — os 4 ajustes do pedido 7b61 estão aplicados e vali
 - Aprovação: nada de diálogo nativo (`create_confirmation_dialog` removido); sem Studio aberto, abre o chat e
   mostra o card; modo "tudo" executa direto. Validado só por testes unitários, NÃO no WhatsApp real.
 - `buscar_texto_arquivos` ignora segredos (57abc0f, 6da62ba). pytest 317/4/1x.
+
+## Fase 3 (concluída) — prompt, memória, sessão, voz
+- [x] 3.1 `core/cerebro/prompt.py`: regras fixas primeiro (sem data nem nomes de tool, prefixo cacheável);
+  dinâmico depois; última linha = tools do schema de CADA passo (`Cerebro._com_lista_de_ferramentas`).
+- [x] 3.2 `core/cerebro/memoria_prompt.py`: ponto único de memória (mente, fatos, memórias, grafo, experiências,
+  sessões) dedup + orçamento 3200 chars; `main.prompt(consulta, memoria=None)`.
+  `memoria_grafo`: decaimento (meia-vida 60 d), peso máx 50, teto 400 nós, filtro de ruído (`eh_ruido`, `podar_grafo`).
+  `Cerebro.registrar_aviso_sessao`/`historico_para_prompt`: o aviso `[Interrompido...]` agora chega ao modelo.
+  Reflexão: conta só tools reais (executor contado em `enviar_comando`); "Cancelado" ignorado, "Sem tool" = falha.
+- [x] 3.3 Voz: backoff do mic 0,6→15 s + `sd._terminate/_initialize` a cada 3 falhas (com audio_lock/mic_lock);
+  `DisjuntorEdge` (3 falhas → 45 s de voz local); sentinela do worker STT com fila cheia; `falar()` calado durante
+  `escuta_suspensa` mesmo com mic off (contador `_suspensoes`) — xfail da biometria removido.
+- [x] 3.4 `core/cerebro/constantes.py` extraído; o loop de `responder()` NÃO foi dividido (risco alto, interface intacta).
+- pytest: 343 passed / 4 skipped / 0 xfailed / 0 failed. NÃO validado no app real: reinício do PortAudio com
+  headset físico e o Edge TTS ao vivo (só testes unitários).

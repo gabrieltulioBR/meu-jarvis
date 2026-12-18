@@ -15,7 +15,7 @@ em `C:\` nem no Desktop do usuário.
 - `core/segredos.py` — ÚNICA cópia de `sanitizar_segredos` e do bloqueio de arquivos secretos
   (`caminho_protegido`, `comando_toca_arquivo_protegido`): `.env`, `jarvis_memory.db`, `preferencias.json`,
   `owner_voice.json`, `owner_face.jpg`, `biometric_vault`. Use sempre daqui; não recrie regex de chave.
-- `core/cerebro/` — partes puras extraídas de `Cerebro` (`erros`, `intencao`, `saida`); `main.py` reexporta
+- `core/cerebro/` — partes puras extraídas de `Cerebro` (`erros`, `intencao`, `saida`, `constantes`, `prompt` = regras fixas + lista de tools do passo, `memoria_prompt` = ponto único de memória com orçamento); `main.py` reexporta
   os nomes antigos. `Cerebro.responder()` ainda mora em `main.py`.
 - `core/tools/` — ferramentas executáveis (desktop, filesystem, PowerShell,
   WhatsApp, navegador, etc.), sempre retornando `{ok, resumo, ...}` honesto —
@@ -70,7 +70,7 @@ em `C:\` nem no Desktop do usuário.
 .venv\Scripts\python.exe -m pytest tests/ -q
 ```
 
-Baseline conhecido: **309 passed / 4 skipped / 1 xfailed / 0 failed**.
+Baseline conhecido: **343 passed / 4 skipped / 0 xfailed / 0 failed** (repaginação Fases 0-3 concluída).
 Banco único: `core.memory.DB_PATH` (o grafo lê de lá); o conftest isola só esse ponto.
 - `tests/conftest.py` isola TODO teste (banco, preferências, biometria, mente,
   notas vão para pasta temporária). Nunca escreva teste que toque
@@ -78,8 +78,6 @@ Banco único: `core.memory.DB_PATH` (o grafo lê de lá); o conftest isola só e
   persistentes precisam ser adicionados ao conftest.
 - 4 skipped = testes E2E do worker `.piper` (Python 3.12), pulados quando o
   ambiente não está instalado.
-- 1 xfailed = `biometria_adaptativa`: bug real conhecido (TTS toca durante a
-  calibração com mic desligado), agendado para a Fase 3.
 Qualquer falha *nova* é regressão real.
 
 Para validar um provedor de IA ao vivo sem rodar o app inteiro:
