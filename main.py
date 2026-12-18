@@ -168,15 +168,8 @@ def eh_pedido_acao_pc(texto) -> bool:
     return bool(_RE_VERBO_ENVIO.search(t) and _RE_OBJETO_ENVIO.search(t))
 
 
-_PADRAO_SEGREDO = re.compile(
-    r"(?:gsk_[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{15,}|nvapi-[A-Za-z0-9_\-]{10,}|"
-    r"sk-or-v1-[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{16,}|(?<=Bearer\s)[A-Za-z0-9._\-]{12,})"
-)
-
-
-def sanitizar_segredos(texto) -> str:
-    """Remove chaves de API ou tokens Bearer de qualquer log ou mensagem antes de exibir."""
-    return _PADRAO_SEGREDO.sub("[REDACTED]", str(texto or ""))
+# sanitizar_segredos vive em core/segredos.py (cópia única); reexportada aqui por compatibilidade.
+from core.segredos import sanitizar_segredos  # noqa: E402,F401
 
 
 def eh_admin() -> bool:

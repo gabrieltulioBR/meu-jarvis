@@ -1,11 +1,7 @@
 """Hooks determinísticos PreToolUse / PostToolUse (padrão Anthropic Claude Code — 0 tokens, 0 MB extra)."""
 import re
 
-_PADRAO_SEGREDO_HOOK = re.compile(
-    r"(?:gsk_[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{15,}|nvapi-[A-Za-z0-9_\-]{10,}|"
-    r"sk-or-v1-[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{16,}|xai-[A-Za-z0-9_\-]{12,}|"
-    r"(?<=Bearer\s)[A-Za-z0-9._\-]{12,})"
-)
+from core.segredos import PADRAO_SEGREDO as _PADRAO_SEGREDO_HOOK
 
 # PasteGuard PII brasileiro: mascara CPF, CNPJ e cartões antes de saírem para LLMs/nuvem
 _PADRAO_CPF = re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b")

@@ -1644,7 +1644,7 @@ def _despachar_ferramenta_interna(nome, args, on_shutdown=None):
 
         if nome == "ler_arquivo":
             res = _ler_arquivo_markitdown(args.get("caminho", ""))
-            return resposta_estruturada(not res.startswith("Arquivo não encontrado"), res)
+            return resposta_estruturada(not res.startswith(("Arquivo não encontrado", "Bloqueado:")), res)
 
         if nome == "pesquisar_web":
             res = _buscar_web_ddg(args.get("consulta", ""), extrair_conteudo=bool(args.get("extrair_conteudo", False)))

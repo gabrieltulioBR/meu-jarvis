@@ -1,0 +1,95 @@
+"""Segurança unificada: sanitização única e bloqueio de arquivos secretos nas ferramentas."""
+import os
+
+import pytest
+
+from core import segredos
+from core.segredos import caminho_protegido, comando_toca_arquivo_protegido, sanitizar_segredos
+
+
+@pytest.mark.parametrize(
+    "chave",
+    ["gsk_abcdefghij1234", "AIzaSyA1234567890abcdef", "nvapi-abcdefghij12", "sk-or-v1-abcdefghij12",
+     "sk-abcdefghijklmnop1234", "ghp_abcdefghij1234", "github_pat_abcdefghij12", "xai-abcdefghijkl"],
+)
+def test_sanitizar_formatos(chave):
+    assert chave not in sanitizar_segredos(f"x {chave} y")
+    assert "[REDACTED]" in sanitizar_segredos(chave)
+
+
+def test_copias_antigas_usam_modulo_unico():
+    import core.cloud_memory, core.hooks, core.logger, core.persona
+    import main
+    assert main.sanitizar_segredos is sanitizar_segredos
+    for mod, nome in ((core.hooks, "_PADRAO_SEGREDO_HOOK"), (core.logger, "_PADRAO_SEGREDO"),
+                      (core.persona, "_PADRAO_SEGREDO_MENTE"), (core.cloud_memory, "_PADRAO_SEGREDO_CLOUD")):
+        assert getattr(mod, nome) is segredos.PADRAO_SEGREDO
+
+
+@pytest.mark.parametrize(
+    "caminho",
+    [".env", "C:\\x\\.env", "a/b/.ENV", ".env.local", "jarvis_memory.db", "J:\\IA\\meu-jarvis\\preferencias.json",
+     "vozes/owner_voice.json", "owner_face.jpg", "vozes/biometric_vault.json", "biometric_vault/x.bin",
+     "pasta/../.env", ".env.", ".env ", ".env::$DATA"],
+)
+def test_caminhos_protegidos(caminho):
+    assert caminho_protegido(caminho)
+
+
+@pytest.mark.parametrize("caminho", ["", ".env.example", "preferencias.example.json", "notas.md", "environment.txt", "x/.envrc_nao"])
+def test_caminhos_livres(caminho):
+    assert not caminho_protegido(caminho)
+
+
+def test_symlink_resolvido(tmp_path):
+    alvo = tmp_path / ".env"
+    alvo.write_text("K=1")
+    link = tmp_path / "inocente.txt"
+    try:
+        os.symlink(alvo, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("sem permissão para symlink")
+    assert caminho_protegido(str(link))
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["Get-Content .env", "type C:\\x\\jarvis_memory.db", "cat preferencias.json", "gc .\\vozes\\owner_voice.json",
+     "Copy-Item owner_face.jpg x.jpg", "dir vozes\\biometric_vault.json", "Get-Content ..\\.env"],
+)
+def test_powershell_toca_secreto(cmd):
+    assert comando_toca_arquivo_protegido(cmd)
+
+
+@pytest.mark.parametrize("cmd", ["Get-Process", "Get-Content .env.example", "$env:PATH", "git status", "echo environment"])
+def test_powershell_livre(cmd):
+    assert not comando_toca_arquivo_protegido(cmd)
+
+
+def test_executar_powershell_bloqueia_sem_rodar(monkeypatch):
+    from core.tools import web_system
+
+    def nao_deve_rodar(*a, **k):
+        raise AssertionError("subprocess não pode rodar")
+
+    monkeypatch.setattr(web_system.subprocess, "run", nao_deve_rodar)
+    r = web_system.executar_powershell("Get-Content .env")
+    assert r["ok"] is False and r["dados"].get("bloqueado")
+
+
+@pytest.mark.parametrize("operacao", ["ler_arquivo", "editar_arquivo", "criar_arquivo", "apagar"])
+def test_gerenciar_arquivos_bloqueia(tmp_path, operacao):
+    from core.tools.web_system import gerenciar_sistema_arquivos_estruturado as g
+
+    segredo = tmp_path / ".env"
+    segredo.write_text("CHAVE=1")
+    r = g(operacao, str(tmp_path), ".env", "novo", "SIM")
+    assert r["ok"] is False
+    assert segredo.read_text() == "CHAVE=1"
+
+
+def test_ler_arquivo_bloqueia(tmp_path):
+    from core.tools.documents import ler_arquivo_markitdown
+
+    (tmp_path / "preferencias.json").write_text('{"k": 1}')
+    assert ler_arquivo_markitdown(str(tmp_path / "preferencias.json")).startswith("Bloqueado:")

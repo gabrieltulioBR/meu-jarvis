@@ -32,6 +32,10 @@ def ler_arquivo_markitdown(caminho_str):
             if cand.is_file():
                 p = cand
                 break
+    from core.segredos import MOTIVO_BLOQUEIO, caminho_protegido
+
+    if caminho_protegido(caminho_str) or caminho_protegido(p):
+        return f"Bloqueado: {MOTIVO_BLOQUEIO}."
     if not p.is_file():
         return f"Arquivo não encontrado: {caminho_str}"
     try:
@@ -160,10 +164,7 @@ def gerar_pdf_fpdf(titulo, conteudo, caminho, abnt=True):
 
 
 
-_PADRAO_SEGREDO_CLIP = re.compile(
-    r"(?:gsk_[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{15,}|nvapi-[A-Za-z0-9_\-]{10,}|"
-    r"sk-or-v1-[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{16,}|(?<=Bearer\s)[A-Za-z0-9._\-]{12,})"
-)
+from core.segredos import PADRAO_SEGREDO as _PADRAO_SEGREDO_CLIP
 NOTAS_PATH = Path(__file__).resolve().parents[2] / "notas_jarvis.md"
 
 

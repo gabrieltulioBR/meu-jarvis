@@ -1,0 +1,94 @@
+"""Segurança unificada: sanitização de segredos (única) e bloqueio de arquivos secretos.
+
+Antes havia 4+ cópias do mesmo regex (main, hooks, logger, persona, cloud_memory, documents).
+Tudo passa por aqui. Módulo leve: só `re`/`os`/`pathlib` (0 MB extra).
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# União dos formatos conhecidos (Groq, Gemini, NVIDIA, OpenRouter, OpenAI, GitHub, xAI, Bearer).
+PADRAO_SEGREDO = re.compile(
+    r"(?:gsk_[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{15,}|nvapi-[A-Za-z0-9_\-]{10,}|"
+    r"sk-or-v1-[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{16,}|"
+    r"ghp_[A-Za-z0-9_\-]{12,}|github_pat_[A-Za-z0-9_\-]{12,}|xai-[A-Za-z0-9_\-]{12,}|"
+    r"(?<=Bearer\s)[A-Za-z0-9._\-]{12,})"
+)
+
+
+def sanitizar_segredos(texto) -> str:
+    """Troca chaves de API/tokens Bearer por [REDACTED] (logs, mensagens, memória, nuvem)."""
+    return PADRAO_SEGREDO.sub("[REDACTED]", str(texto or ""))
+
+
+# ---------------------------------------------------------------- arquivos secretos
+
+# Nomes exatos (minúsculos). ".env.example"/"preferencias.example.json" ficam livres.
+_NOMES_SECRETOS = frozenset(
+    {
+        ".env",
+        "jarvis_memory.db",
+        "jarvis_memory.db-wal",
+        "jarvis_memory.db-shm",
+        "preferencias.json",
+        "owner_voice.json",
+        "owner_face.jpg",
+        "biometric_vault.json",
+    }
+)
+_SUFIXOS_LIVRES = (".example", ".sample", ".template")
+
+# Texto de comando: o nome do arquivo secreto em qualquer ponto (PowerShell não é parseado
+# por inteiro; bloquear pelo NOME é a defesa possível e conservadora).
+_RE_NOME_NO_TEXTO = re.compile(
+    r"(?<![\w])(?:\.env(?![\w])(?!\.(?:example|sample|template)\b)"
+    r"|jarvis_memory\.db|preferencias\.json|owner_voice\.json|owner_face\.jpg|biometric_vault)",
+    re.I,
+)
+
+MOTIVO_BLOQUEIO = "arquivo protegido (segredos/biometria): o J.A.R.V.I.S. não lê nem altera este arquivo por ferramenta"
+
+
+def _nome_secreto(nome: str) -> bool:
+    n = nome.strip().lower().rstrip(". ")  # Windows ignora ponto/espaço finais
+    if not n:
+        return False
+    if n.endswith(_SUFIXOS_LIVRES):
+        return False
+    if n in _NOMES_SECRETOS or n.startswith("biometric_vault"):
+        return True
+    # fluxo alternativo NTFS (".env::$DATA", ".env:stream") e variantes ".env.local"
+    base = n.split(":", 1)[0]
+    return base in _NOMES_SECRETOS or base.startswith(".env.") or base.startswith("biometric_vault")
+
+
+def caminho_protegido(caminho) -> bool:
+    """True se o caminho (resolvido: relativo, '..', symlink, 8.3) aponta p/ arquivo secreto."""
+    bruto = str(caminho or "").strip().strip("\"'")
+    if not bruto:
+        return False
+    candidatos = {bruto}
+    try:
+        candidatos.add(os.path.realpath(os.path.expanduser(bruto)))
+    except (OSError, ValueError):
+        pass
+    for c in candidatos:
+        partes = [p for p in re.split(r"[\\/]+", c) if p]
+        if any(_nome_secreto(p) for p in partes):  # inclui pasta "biometric_vault/"
+            return True
+    return False
+
+
+def comando_toca_arquivo_protegido(comando) -> bool:
+    """True se um comando de shell menciona (por nome ou caminho resolvido) um arquivo secreto."""
+    texto = str(comando or "")
+    if _RE_NOME_NO_TEXTO.search(texto):
+        return True
+    for tok in re.findall(r"[^\s|;,&<>()\"']+", texto):
+        if caminho_protegido(tok):
+            return True
+    return False

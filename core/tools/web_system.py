@@ -19,6 +19,7 @@ from core.memory import (
     salvar_fato,
     salvar_memoria,
 )
+from core.segredos import MOTIVO_BLOQUEIO, caminho_protegido, comando_toca_arquivo_protegido
 from core.tools.documents import resolver_caminho
 
 
@@ -330,6 +331,8 @@ def gerenciar_sistema_arquivos_estruturado(operacao, local="desktop", nome="", c
 
     if not _caminho_permitido(caminho):
         return r(False, f"Caminho não permitido (possível traversal via '..'): {caminho}")
+    if caminho_protegido(caminho):
+        return r(False, f"Bloqueado: {MOTIVO_BLOQUEIO}: {caminho}")
     try:
         if operacao == "criar_pasta":
             os.makedirs(caminho, exist_ok=True)
@@ -448,6 +451,12 @@ def executar_powershell(comando, confirmar=""):
     comando = str(comando or "").strip()
     if not comando:
         return _resposta_powershell(False, "Informe um comando PowerShell.")
+    if comando_toca_arquivo_protegido(comando):
+        return _resposta_powershell(
+            False,
+            f"Comando bloqueado: {MOTIVO_BLOQUEIO}.",
+            dados={"comando": comando, "bloqueado": True},
+        )
     if _PADROES_DESTRUTIVOS.search(comando) and str(confirmar or "").strip().upper() != "SIM":
         return _resposta_powershell(
             False,

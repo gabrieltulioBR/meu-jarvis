@@ -13,10 +13,7 @@ TOKEN_PATH = ROOT / "token_gdrive.json"
 PASTA_DRIVE_NOME = "JARVIS_Memory"
 SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 
-_PADRAO_SEGREDO_CLOUD = re.compile(
-    r"(?:gsk_[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{15,}|nvapi-[A-Za-z0-9_\-]{10,}|"
-    r"sk-or-v1-[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{16,}|(?<=Bearer\s)[A-Za-z0-9._\-]{12,})"
-)
+from core.segredos import PADRAO_SEGREDO as _PADRAO_SEGREDO_CLOUD
 
 
 def _sanitizar_cloud(texto) -> str:

@@ -6,6 +6,8 @@ identificadores locais seguros na volta se necessário.
 """
 import re
 
+from core.segredos import PADRAO_SEGREDO
+
 _PADROES_REVERSIVEIS = (
     ("CPF", re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b")),
     ("CNPJ", re.compile(r"\b\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}\b")),
@@ -13,12 +15,7 @@ _PADROES_REVERSIVEIS = (
 )
 
 _PADROES_NUNCA_RESTAURAR = (
-    re.compile(
-        r"(?:gsk_[A-Za-z0-9_\-]{10,}|AIza[0-9A-Za-z_\-]{15,}|nvapi-[A-Za-z0-9_\-]{10,}|"
-        r"ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|"
-        r"sk-or-v1-[A-Za-z0-9_\-]{10,}|sk-[A-Za-z0-9_\-]{16,}|xai-[A-Za-z0-9_\-]{12,}|"
-        r"(?<=Bearer\s)[A-Za-z0-9._\-]{12,})"
-    ),
+    PADRAO_SEGREDO,
     re.compile(r"(?i)(?:minha\s+senha\s+(?:é|e)|password\s*[:=]|senha\s*[:=])\s*([^\s,;\"']{4,})"),
 )
 
