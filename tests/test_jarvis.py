@@ -847,12 +847,14 @@ class Teste(unittest.TestCase):
         ]
         with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=True),              patch("core.tools.desktop.inspecionar_janela_ativa", return_value={
                  "janela": "WhatsApp", "retangulo": [0, 0, 960, 1040], "elementos": ocr_cabecalho_exato,
-             }),              patch("core.tools.desktop.verificar_foco_entrada_gui", return_value={"ok": True, "tipo": "DocumentControl", "nome": "", "motivo": ""}),              patch("core.tools.desktop._hash_tela", side_effect=["h_vazio", "h_com_oi"]),              patch("core.tools.desktop.mover_mouse_real"),              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyautogui.hotkey") as mock_hotkey,              patch("pyautogui.press") as mock_press,              patch("core.tools.desktop.time.sleep"):
+             }),              patch("core.tools.desktop.verificar_foco_entrada_gui", return_value={"ok": True, "tipo": "DocumentControl", "nome": "", "motivo": ""}),              patch("core.tools.desktop._hash_tela", side_effect=["h_vazio", "h_com_oi"]),              patch("core.tools.desktop.mover_mouse_real"),              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyperclip.paste", return_value="clip_original"),              patch("pyautogui.hotkey") as mock_hotkey,              patch("pyautogui.press") as mock_press,              patch("core.tools.desktop.time.sleep"):
             res_exato = enviar_whatsapp_inteligente("Dayane", "Oi")
 
         self.assertIn("Mensagem enviada para 'Dayane'", res_exato)
         mock_click.assert_any_call(580, 1005)
-        mock_copy.assert_called_with("Oi")
+        mock_copy.assert_any_call("Oi")
+        # A área de transferência do usuário é devolvida no fim (último copy = conteúdo original).
+        self.assertEqual(mock_copy.call_args_list[-1].args, ("clip_original",))
         mock_hotkey.assert_any_call("ctrl", "v")
         mock_press.assert_any_call("enter")
 
@@ -1054,11 +1056,11 @@ class Teste(unittest.TestCase):
         ]
         with patch("core.tools.desktop._focar_ou_abrir_whatsapp", return_value=901),              patch("core.tools.desktop._garantir_janela_whatsapp_em_foco", return_value=True),              patch("core.tools.desktop.verificar_foco_entrada_gui", return_value={"ok": True, "motivo": ""}),              patch("core.tools.desktop._hash_tela", side_effect=["h1", "h2"]),              patch("core.tools.desktop.inspecionar_janela_ativa", return_value={
                  "janela": "WhatsApp", "hwnd": 901, "retangulo": [0, 38, 1920, 1080], "elementos": ocr_1920
-             }),              patch("core.tools.desktop.mover_mouse_real"),              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyautogui.hotkey") as mock_hk,              patch("pyautogui.press") as mock_pr,              patch("core.tools.desktop.time.sleep"):
+             }),              patch("core.tools.desktop.mover_mouse_real"),              patch("pyautogui.click") as mock_click,              patch("pyperclip.copy") as mock_copy,              patch("pyperclip.paste", return_value="clip_original"),              patch("pyautogui.hotkey") as mock_hk,              patch("pyautogui.press") as mock_pr,              patch("core.tools.desktop.time.sleep"):
             res = enviar_whatsapp_inteligente("Dayane", "Oi")
         self.assertIn("conversa já aberta confirmada", res)
         mock_click.assert_called_once_with(620, 1030)
-        mock_copy.assert_called_once_with("Oi")
+        self.assertEqual([c.args for c in mock_copy.call_args_list], [("Oi",), ("clip_original",)])
         mock_hk.assert_any_call("ctrl", "v")
         mock_pr.assert_any_call("enter")
 

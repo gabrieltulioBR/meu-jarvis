@@ -24,6 +24,7 @@ from core.tools.vision_uia import (
     janela_em_primeiro_plano,
     localizar_janela_app,
     mover_mouse_real,
+    obter_controle_focado,
     obter_janela_real_usuario,
     obter_mapa_som_atual,
     similaridade_contato,
@@ -742,34 +743,68 @@ def _encontrar_card_contato(elementos, contato, retangulo=None):
     return _avaliar_candidatos_contato(elementos, contato, retangulo=retangulo).get("card")
 
 
-def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
-    elementos = inspecao.get("elementos", [])
+def _nome_exato(candidato, alvo):
+    """Igualdade de nome ignorando só acento, caixa e espaços repetidos ("Ana" != "Mariana")."""
+    a = " ".join(_norm(candidato).split())
+    b = " ".join(_norm(alvo).split())
+    return bool(b) and a == b
+
+
+def _elementos_cabecalho_conversa(inspecao):
+    """Elementos do cabeçalho da conversa ABERTA (painel direito, faixa do topo).
+
+    Sem retângulo da janela não dá para separar cabeçalho de lista lateral: devolve
+    vazio (quem chama trata como "não confirmado" e não envia).
+    """
     ret = inspecao.get("retangulo")
+    if not (ret and len(ret) == 4):
+        return []
+    l, t, r, b = ret
+    largura = max(1, r - l)
+    altura = max(1, b - t)
+    # À direita da sidebar (<=460px mesmo em 1920px) e no topo (<=18% da altura, mínimo 150px)
+    limite_x = l + min(int(largura * 0.34), 460)
+    limite_y = t + max(150, int(altura * 0.18))
+    tipos_cab = ("TextControl", "ButtonControl", "GroupControl", "ListItemControl", "OCRText")
+    return [
+        el for el in inspecao.get("elementos", [])
+        if el.get("tipo") in tipos_cab and el.get("x", 0) >= limite_x and el.get("y", 0) <= limite_y
+    ]
+
+
+def _confirmar_cabecalho_conversa(inspecao, contato, nome_card=None):
+    """Confirma que a conversa aberta é EXATAMENTE com o contato (nome no cabeçalho do painel direito).
+
+    Nunca aceita nome encontrado na lista lateral nem semelhança aproximada: o cabeçalho
+    precisa ter o nome exato (ignorando acento/caixa), regra dura do CLAUDE.md.
+    """
     alvos = [a for a in (contato, nome_card) if a]
     if not alvos:
         return True
-
-    def _confere(nome_el):
+    for el in _elementos_cabecalho_conversa(inspecao):
+        nome_el = el.get("nome", "")
         if _eh_subtitulo_grupo(nome_el):
-            return False
-        return any(_bate_contato(nome_el, a, limiar=0.65) for a in alvos)
-
-    tipos_cab = ("TextControl", "ButtonControl", "GroupControl", "ListItemControl", "OCRText")
-    if ret and len(ret) == 4:
-        l, t, r, b = ret
-        largura = max(1, r - l)
-        altura = max(1, b - t)
-        # Painel direito (cabeçalho da conversa aberta): à direita da sidebar (<=460px em 1920px), topo <=18%
-        limite_x = l + min(int(largura * 0.34), 460)
-        limite_y = t + max(150, int(altura * 0.18))
-        for el in elementos:
-            if el.get("tipo") in tipos_cab:
-                if el.get("x", 0) >= limite_x and el.get("y", 0) <= limite_y:
-                    if _confere(el.get("nome", "")):
-                        return True
-    for el in elementos:
-        if el.get("tipo") in ("TextControl", "ButtonControl", "GroupControl") and _confere(el.get("nome", "")):
+            continue
+        if any(_nome_exato(nome_el, a) for a in alvos):
             return True
+    return False
+
+
+def _busca_whatsapp_focada(retangulo=None):
+    """Confirmação POSITIVA de que o foco de teclado está na caixa de busca da sidebar.
+
+    Aceita EditControl/ComboBoxControl cujo nome indica busca, ou que esteja na faixa
+    superior da coluna esquerda da janela. Sem como confirmar (UIA indisponível) -> False.
+    """
+    foco = obter_controle_focado()
+    if not foco or foco.get("tipo") not in ("EditControl", "ComboBoxControl"):
+        return False
+    desc = _norm(f"{foco.get('nome', '')} {foco.get('automation_id', '')}")
+    if any(p in desc for p in ("pesquis", "search", "procur", "buscar", "nova conversa")):
+        return True
+    if retangulo and len(retangulo) == 4 and foco.get("x") is not None and foco.get("y") is not None:
+        l, t, r, b = retangulo
+        return foco["x"] <= l + _largura_sidebar_whatsapp(r - l) and foco["y"] <= t + int((b - t) * 0.30)
     return False
 
 
@@ -867,7 +902,26 @@ def _focar_compositor_e_enviar(campo_msg, texto_msg, hwnd_wa=0, retangulo=None):
 
 
 def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elemento_id=None):
-    """Envia mensagem no WhatsApp com foco verificado via HWND, OCR/Set-of-Mark e confirmação de cabeçalho."""
+    """Envia mensagem no WhatsApp com foco verificado e cabeçalho exato; devolve a área de transferência do usuário."""
+    import pyperclip
+
+    try:
+        original = pyperclip.paste()
+    except Exception:
+        original = None
+    try:
+        return _enviar_whatsapp_inteligente_sem_clipboard(contato, mensagem, timeout_busca, elemento_id)
+    finally:
+        if isinstance(original, str):
+            try:
+                time.sleep(0.25)  # o WhatsApp lê o clipboard de forma assíncrona após o Ctrl+V
+                pyperclip.copy(original)
+            except Exception:
+                pass
+
+
+def _enviar_whatsapp_inteligente_sem_clipboard(contato="", mensagem="", timeout_busca=4.5, elemento_id=None):
+    """Fluxo real de envio (usa a área de transferência para colar; o invólucro público a restaura)."""
     import pyautogui
     import pyperclip
 
@@ -928,18 +982,10 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
         hwnd_atual = insp_inicial.get("hwnd") or hwnd_wa
         ret_inicial = insp_inicial.get("retangulo")
 
-        # Caso 1: conversa com o alvo já aberta na tela (ou envio explícito para a conversa aberta)
+        # Caso 1: conversa com o alvo já aberta. _confirmar_cabecalho_conversa só olha o cabeçalho
+        # do painel direito e exige nome exato — nome que aparece só na lista lateral NÃO conta
+        # (antes isso fazia enviar para a conversa aberta de outra pessoa).
         cabecalho_ok = _confirmar_cabecalho_conversa(insp_inicial, nome_contato) if nome_contato else False
-        if nome_contato and cabecalho_ok:
-            # Exige match exato no cabeçalho: não envia para contato parecido (ex.: "Alan Anderson" vs "Hallan Anderson")
-            cabecalho_exato = any(
-                _norm(str(el.get("nome", "")).strip()) == _norm(nome_contato)
-                for el in insp_inicial.get("elementos", [])
-                if el.get("tipo") in ("TextControl", "ButtonControl", "GroupControl", "ListItemControl", "OCRText")
-                and str(el.get("nome", "")).strip()
-            )
-            if not cabecalho_exato:
-                cabecalho_ok = False
         if cabecalho_ok or not nome_contato:
             campo_msg = _encontrar_campo_mensagem_whatsapp(
                 insp_inicial.get("elementos", []), ret_inicial, permitir_fallback=cabecalho_ok
@@ -991,9 +1037,9 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
                 pyautogui.hotkey("ctrl", "alt", "/")
                 time.sleep(0.25)
 
-            # Confirmação visual: se o atalho não focou nenhum EditControl de busca da sidebar, usa o
+            # Confirmação visual: se o foco não está comprovadamente na busca da sidebar, usa o
             # último recurso geométrico (canto superior esquerdo) em vez de digitar às cegas na conversa aberta.
-            if not campo_busca:
+            if not _busca_whatsapp_focada(ret_inicial):
                 insp_foco = inspecionar_janela_ativa(incluir_screenshot=False, set_of_mark=False, app_alvo="WhatsApp")
                 campo_confirmado = _encontrar_campo_busca_whatsapp(
                     insp_foco.get("elementos", []), retangulo=insp_foco.get("retangulo") or ret_inicial
@@ -1018,11 +1064,18 @@ def enviar_whatsapp_inteligente(contato="", mensagem="", timeout_busca=4.5, elem
                     mover_mouse_real(bx2, by2, rotulo="JARVIS • Buscar", duration=0.25)
                     pyautogui.click(bx2, by2)
                     time.sleep(0.15)
-                    # Confirma que o clique focou mesmo um campo de texto (e não o título selecionado em azul).
-                    foco = verificar_foco_entrada_gui(bloquear_busca=False)
-                    if not foco.get("ok", True):
+                    # Confirma que o clique focou mesmo a busca (e não o título selecionado em azul).
+                    if not _busca_whatsapp_focada(ret_inicial):
                         pyautogui.hotkey("ctrl", "alt", "/")
                         time.sleep(0.2)
+
+            # Trava dura: sem confirmação POSITIVA do foco na busca, Ctrl+A/Backspace apagaria o
+            # rascunho da conversa aberta e colaria o nome do contato no compositor dela.
+            if not _busca_whatsapp_focada(ret_inicial):
+                return (
+                    "Não consegui confirmar o foco na caixa de busca do WhatsApp. "
+                    "Nenhuma mensagem foi enviada por segurança."
+                )
 
             pyautogui.hotkey("ctrl", "a")
             pyautogui.press("backspace")

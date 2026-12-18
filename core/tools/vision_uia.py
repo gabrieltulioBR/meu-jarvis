@@ -212,6 +212,35 @@ def verificar_foco_entrada_gui(bloquear_busca=True) -> dict:
         return {"ok": True, "tipo": "", "nome": "", "motivo": ""}
 
 
+def obter_controle_focado() -> dict | None:
+    """Controle com foco de teclado agora (tipo, nome, automation_id e centro x/y) ou None se não der para saber.
+
+    Diferente de verificar_foco_entrada_gui, aqui "não sei" é None: quem chama decide
+    ser conservador (ex.: não digitar no WhatsApp sem confirmação positiva do foco).
+    """
+    try:
+        import uiautomation as auto
+
+        with auto.UIAutomationInitializerInThread(debug=False):
+            ctrl = auto.GetFocusedControl()
+            if not ctrl:
+                return None
+            rect = getattr(ctrl, "BoundingRectangle", None)
+            x = y = None
+            if rect is not None:
+                x = (int(rect.left) + int(rect.right)) // 2
+                y = (int(rect.top) + int(rect.bottom)) // 2
+            return {
+                "tipo": str(getattr(ctrl, "ControlTypeName", "") or ""),
+                "nome": str(getattr(ctrl, "Name", "") or "").strip(),
+                "automation_id": str(getattr(ctrl, "AutomationId", "") or "").strip(),
+                "x": x,
+                "y": y,
+            }
+    except Exception:
+        return None
+
+
 def _nome_processo(pid):
     try:
         return psutil.Process(int(pid)).name()
