@@ -16,7 +16,13 @@ import sqlite3
 import time
 import unicodedata
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "jarvis_memory.db")
+
+def _db_path() -> str:
+    """Banco único do projeto: o mesmo `core.memory.DB_PATH` (lido na hora, então testes isolam um só ponto)."""
+    import core.memory as _mem
+
+    return _mem.DB_PATH
+
 
 NO_USUARIO = "Gabriel"
 _MAX_NOME = 60
@@ -24,10 +30,11 @@ _inicializados: set[str] = set()
 
 
 def _conectar() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=5.0)
+    caminho = _db_path()
+    conn = sqlite3.connect(caminho, timeout=5.0)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
-    if DB_PATH not in _inicializados:
+    if caminho not in _inicializados:
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS grafo_nos (
@@ -51,7 +58,7 @@ def _conectar() -> sqlite3.Connection:
             """
         )
         conn.commit()
-        _inicializados.add(DB_PATH)
+        _inicializados.add(caminho)
     return conn
 
 

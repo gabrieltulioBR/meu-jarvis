@@ -1,7 +1,7 @@
 """Isolamento obrigatório dos testes: nenhum teste toca os dados reais do usuário.
 
 Redireciona para uma pasta temporária, em TODO teste (autouse):
-  - jarvis_memory.db (core.memory + core.memoria_grafo, que tem DB_PATH próprio);
+  - jarvis_memory.db (core.memory.DB_PATH é o único; core.memoria_grafo o lê de lá);
   - preferencias.json (main.PREFS_PATH e as cópias em cloud_memory/mcp_client/
     remote_bridge/vision_auth/voice_auth);
   - perfis biométricos (owner_voice.json, owner_face.jpg, biometric_vault.json);
@@ -60,11 +60,9 @@ def _dados_isolados(tmp_path, monkeypatch):
     else:
         prefs.write_text(json.dumps({}), encoding="utf-8")
 
-    import core.memoria_grafo as grafo
     import core.memory as mem
 
     monkeypatch.setattr(mem, "DB_PATH", db)
-    monkeypatch.setattr(grafo, "DB_PATH", db)
 
     alvos = {
         "main": {"PREFS_PATH": prefs},

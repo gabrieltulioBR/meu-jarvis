@@ -3,16 +3,17 @@ import sqlite3
 import pytest
 
 from core import memoria_grafo as mg
+import core.memory as mem
 
 
 @pytest.fixture()
 def grafo(tmp_path, monkeypatch):
-    monkeypatch.setattr(mg, "DB_PATH", str(tmp_path / "grafo_teste.db"))
+    monkeypatch.setattr(mem, "DB_PATH", str(tmp_path / "grafo_teste.db"))
     return mg
 
 
 def _peso(db, origem, rel, destino):
-    conn = sqlite3.connect(mg.DB_PATH)
+    conn = sqlite3.connect(mem.DB_PATH)
     try:
         return conn.execute(
             """SELECT a.peso FROM grafo_arestas a
@@ -27,7 +28,7 @@ def _peso(db, origem, rel, destino):
 def test_criacao_de_nos_e_aresta(grafo):
     r = grafo.registrar_relacao("Gabriel", "gosta_de", "Python", "pessoa", "preferencia")
     assert r == {"ok": True, "peso": 1}
-    conn = sqlite3.connect(grafo.DB_PATH)
+    conn = sqlite3.connect(mem.DB_PATH)
     assert conn.execute("SELECT COUNT(*) FROM grafo_nos").fetchone()[0] == 2
     assert conn.execute("SELECT tipo FROM grafo_nos WHERE nome='Python'").fetchone()[0] == "preferencia"
     conn.close()
@@ -38,7 +39,7 @@ def test_reforco_de_peso_repetido_nao_duplica(grafo):
         r = grafo.registrar_relacao("Gabriel", "gosta_de", "python")
     assert r["peso"] == 3
     assert _peso(grafo, "Gabriel", "gosta_de", "python")[0] == 3
-    conn = sqlite3.connect(grafo.DB_PATH)
+    conn = sqlite3.connect(mem.DB_PATH)
     assert conn.execute("SELECT COUNT(*) FROM grafo_nos").fetchone()[0] == 2  # NOCASE: sem duplicar
     conn.close()
 
@@ -57,7 +58,7 @@ def test_busca_em_dois_saltos_e_acessos(grafo):
     assert {"Jarvis", "Python", "Windows"} <= nomes
     assert "Registro" not in nomes
     assert 0 < len(resumo) <= 400 and "Jarvis usa Python" in resumo
-    conn = sqlite3.connect(grafo.DB_PATH)
+    conn = sqlite3.connect(mem.DB_PATH)
     assert conn.execute("SELECT acessos FROM grafo_nos WHERE nome='Jarvis'").fetchone()[0] == 1
     assert conn.execute("SELECT acessos FROM grafo_nos WHERE nome='Registro'").fetchone()[0] == 0
     conn.close()
