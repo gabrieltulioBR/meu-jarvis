@@ -61,9 +61,16 @@ _NATIVOS_ARGS_OK = {
 _HOST_SIMPLES = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,252}$")
 
 _GIT_LEITURA = re.compile(
-    r"^git\s+(?:status|log|diff|show|blame|shortlog|describe|rev-parse|ls-files|ls-tree|"
-    r"remote(?:\s+-v|\s+show\b.*)?|branch(?:\s+(?:-a|-r|-v|-vv|--list|--show-current|--contains\s+\S+))*|"
-    r"tag(?:\s+(?:-l|--list)\b.*)?|stash\s+list|reflog(?:\s+show)?|config\s+--(?:get|list)\b.*)(?:\s|$)"
+    # Subcomandos só de consulta aceitam argumentos livres (revisões, caminhos já validados).
+    r"^git\s+(?:(?:status|log|diff|show|blame|shortlog|describe|rev-parse|ls-files|ls-tree)(?:\s|$)"
+    # Os que também escrevem (remote/branch/tag/reflog/config/stash) só nas formas EXATAS de
+    # leitura, até o fim do comando: "git branch -f main x" ou "git remote remove origin" não casam.
+    r"|remote(?:\s+-v|\s+show\s+\S+)?$"
+    r"|branch(?:\s+(?:-a|-r|-v|-vv|--list|--show-current|--contains\s+\S+))*$"
+    r"|tag(?:\s+(?:-l|--list)(?:\s+\S+)?)?$"
+    r"|stash\s+list$"
+    r"|reflog(?:\s+show(?:\s+\S+)?)?$"
+    r"|config\s+--(?:get\s+\S+|list)$)"
     r"|^gh\s+(?:pr|issue|run|release|repo|workflow)\s+(?:list|view|status|diff|checks)(?:\s|$)"
     r"|^gh\s+auth\s+status$",  # sem argumentos: "--show-token"/"-t" imprimiria o token
     re.I,
@@ -170,6 +177,9 @@ def acao_sensivel(nome, args) -> str:
             return "apaga arquivo ou pasta"
         if op == "criar_arquivo" and str(a.get("confirmar") or "").strip().upper() == "SIM":
             return "sobrescreve arquivo existente"
+        if op == "editar_arquivo":
+            # O .bak só guarda UMA versão: a 2ª edição apagaria o original.
+            return "altera o conteúdo de um arquivo"
         return ""
     if nome == "executar_powershell":
         from core.hooks import _COMANDOS_DESTRUTIVOS
